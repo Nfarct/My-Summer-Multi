@@ -46,7 +46,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\MscMp.Shared\MscMp.Shared.csproj" />
+    <ProjectReference Include="..\MscMp.Shared\MscMp.Shared.csproj" Private="false" />
   </ItemGroup>
 
   <Target Name="CopySharedDll" AfterTargets="Build">

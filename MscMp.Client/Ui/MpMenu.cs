@@ -14,17 +14,29 @@ namespace MscMp.Client.Ui
         public string PlayerName = "Player";
         public string Password = string.Empty;
         public bool ConnectOnNextFrame;
+        public bool StartHost;
+        public bool StopHost;
+        public bool PortholeMode;
+        public string GuestTcp = "7777";
+        public string GuestUdp = "7778";
+        internal readonly Net.LocalServer Local = new Net.LocalServer();
+        public string Status;
 
         public bool Visible = true;
 
         public void DrawWindow(int id)
         {
-            GUILayout.Label("Сервер:");
-            Host = GUILayout.TextField(Host, 64);
-            GUILayout.BeginHorizontal();
-            TcpPort = GUILayout.TextField(TcpPort, 6);
-            UdpPort = GUILayout.TextField(UdpPort, 6);
-            GUILayout.EndHorizontal();
+            GUI.enabled = !Local.Starting;
+            PortholeMode = GUILayout.Toolbar(PortholeMode ? 1 : 0, new[] { "По IP / VPS", "Через Porthole" }) == 1;
+            if (!PortholeMode)
+            {
+                GUILayout.Label("Сервер:");
+                Host = GUILayout.TextField(Host, 64);
+                GUILayout.BeginHorizontal();
+                TcpPort = GUILayout.TextField(TcpPort, 6);
+                UdpPort = GUILayout.TextField(UdpPort, 6);
+                GUILayout.EndHorizontal();
+            }
 
             GUILayout.Label("Имя:");
             PlayerName = GUILayout.TextField(PlayerName, 24);
@@ -33,8 +45,35 @@ namespace MscMp.Client.Ui
             Password = GUILayout.PasswordField(Password, '*', 24);
 
             GUILayout.Space(6);
-            if (GUILayout.Button("Подключиться"))
-                ConnectOnNextFrame = true;
+            if (PortholeMode)
+            {
+                GUI.enabled = true;
+                if (GUILayout.Button("Открыть Porthole в Steam"))
+                    Application.OpenURL("steam://rungameid/4963920");
+                GUILayout.Label("Друг вводит код в Porthole и принимает TCP 7777 и UDP 7778.");
+                if (Local.Active)
+                {
+                    GUI.enabled = !Local.Stopping;
+                    if (GUILayout.Button("Остановить домашний сервер")) StopHost = true;
+                }
+                else if (GUILayout.Button("Запустить сервер на моём ПК")) StartHost = true;
+                GUILayout.Label(Local.Status ?? "");
+                if (Local.Active && !Local.Stopping) GUILayout.TextField(Local.Lobby ?? "");
+                GUI.enabled = !Local.Starting && !Local.Stopping;
+                if (!Local.Active)
+                {
+                    GUILayout.Label("Порты, принятые у друга (TCP / UDP):");
+                    GUILayout.BeginHorizontal();
+                    GuestTcp = GUILayout.TextField(GuestTcp, 5);
+                    GuestUdp = GUILayout.TextField(GuestUdp, 5);
+                    GUILayout.EndHorizontal();
+                }
+                if (GUILayout.Button(Local.Active ? "Подключиться к своему серверу" : "Подключиться к другу"))
+                    ConnectOnNextFrame = true;
+            }
+            else if (GUILayout.Button("Подключиться")) ConnectOnNextFrame = true;
+            GUI.enabled = true;
+            GUILayout.Label(Status ?? "");
 
             if (GUILayout.Button("Скрыть"))
                 Visible = false;

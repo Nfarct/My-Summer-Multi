@@ -16,9 +16,9 @@ namespace MscMp.Client
     public class MscMpClient : Mod
     {
         public override string ID => "MscMpClient";
-        public override string Name => "MSC Multiplayer (dedicated server)";
+        public override string Name => "My Summer Multi";
         public override string Author => "MysumerMulti";
-        public override string Version => "0.1.0";
+        public override string Version => "0.2.0";
         public override string Description =>
             "Мультиплеер через выделенный сервер: 2 сатсумы, раздельные кошельки/виталсы, пассажирские места.";
 
@@ -168,6 +168,23 @@ namespace MscMp.Client
         {
             if (_conn == null) return;
 
+            if (_menu.StopHost)
+            {
+                _menu.StopHost = false;
+                _menu.Local.Stop();
+            }
+            if (_menu.StartHost)
+            {
+                _menu.StartHost = false;
+                try
+                {
+                    _menu.Local.Start(ModLoader.GetModAssetsFolder(this),
+                        Path.Combine(Application.persistentDataPath, "MscMpServer"), _menu.Password);
+                }
+                catch (Exception e) { _status = "Ошибка запуска: " + e.Message; }
+            }
+            if (_menu.Local.Poll()) DoConnect();
+
             // Подключение запрошено в меню
             if (_menu.ConnectOnNextFrame)
             {
@@ -310,11 +327,12 @@ namespace MscMp.Client
         {
             try
             {
-                int tcpPort = int.Parse(_menu.TcpPort);
-                int udpPort = int.Parse(_menu.UdpPort);
+                bool local = _menu.PortholeMode;
+                int tcpPort = local && _menu.Local.Active ? Protocol.DefaultTcpPort : int.Parse(local ? _menu.GuestTcp : _menu.TcpPort);
+                int udpPort = local && _menu.Local.Active ? Protocol.DefaultUdpPort : int.Parse(local ? _menu.GuestUdp : _menu.UdpPort);
                 SaveConfig();
-                _conn.Connect(_menu.Host, tcpPort, udpPort, _menu.PlayerName, _menu.Password);
                 _status = "подключаюсь...";
+                _conn.Connect(local ? "127.0.0.1" : _menu.Host, tcpPort, udpPort, _menu.PlayerName, _menu.Password);
             }
             catch (Exception e)
             {
@@ -330,6 +348,7 @@ namespace MscMp.Client
             switch (type)
             {
                 case MsgType.Welcome:
+                    _status = "онлайн";
                     // Welcome уже разобран в MpConnection; здесь догружаем мир
                     LogLine(string.Format("Добро пожаловать! id={0} slot={1}", _conn.PlayerId, _conn.Slot));
                     _wallet.HandleWalletSet(_conn.WelcomeWallet);
@@ -515,7 +534,8 @@ namespace MscMp.Client
         {
             if (_menu.Visible)
             {
-                GUILayout.Window(424242, new Rect(20, 20, 300, 320), _menu.DrawWindow, "MSC Multiplayer");
+                _menu.Status = _status;
+                GUILayout.Window(424242, new Rect(20, 20, 370, 0), _menu.DrawWindow, "My Summer Multi");
             }
 
             if (_gameLoaded)

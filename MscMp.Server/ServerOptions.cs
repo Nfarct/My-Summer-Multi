@@ -7,6 +7,7 @@ namespace MscMp.Server
     {
         public int TcpPort = Protocol.DefaultTcpPort;
         public int UdpPort = Protocol.DefaultUdpPort;
+        public bool LocalHost;
         public string Password = string.Empty;      // пусто = без пароля
         public string DataDir = "data";             // рабочая папка сервера (сейвы, состояние)
         public string WorldName = "world";          // папка сейва мира внутри DataDir
@@ -23,6 +24,7 @@ namespace MscMp.Server
                 string Next() { return i + 1 < args.Length ? args[++i] : string.Empty; }
                 switch (a)
                 {
+                    case "--local-host": o.LocalHost = true; break;
                     case "--tcp-port": o.TcpPort = int.Parse(Next()); break;
                     case "--udp-port": o.UdpPort = int.Parse(Next()); break;
                     case "--password": o.Password = Next(); break;

@@ -50,6 +50,7 @@ namespace MscMp.Client.Net
             _tcp.Connect(host, tcpPort);
             _stream = _tcp.GetStream();
             _udp = new UdpClient(0);
+            _udp.Connect(((IPEndPoint)_tcp.Client.RemoteEndPoint).Address, udpPort);
             _running = true;
 
             _tcpThread = new Thread(TcpLoop) { IsBackground = true, Name = "mscmp-tcp" };

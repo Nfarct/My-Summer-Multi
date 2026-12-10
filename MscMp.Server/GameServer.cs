@@ -46,9 +46,10 @@ namespace MscMp.Server
         public void Start()
         {
             _running = true;
-            _tcpListener = new TcpListener(IPAddress.Any, _options.TcpPort);
+            IPAddress address = _options.LocalHost ? IPAddress.Loopback : IPAddress.Any;
+            _tcpListener = new TcpListener(address, _options.TcpPort);
             _tcpListener.Start();
-            _udp = new UdpClient(_options.UdpPort);
+            _udp = new UdpClient(new IPEndPoint(address, _options.UdpPort));
 
             _tcpThread = new Thread(AcceptLoop) { IsBackground = true, Name = "tcp-accept" };
             _udpThread = new Thread(UdpLoop) { IsBackground = true, Name = "udp-recv" };
