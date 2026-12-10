@@ -1,4 +1,4 @@
-# MysumerMulti — мультиплеер для My Summer Car (2+ игрока)
+# MySumerMulti — мультиплеер для My Summer Car (2+ игрока)
 
 Мод + выделенный сервер. В отличие от [OSC (Nexus 11889)](https://www.nexusmods.com/mysummercar/mods/11889)
 и SummerSync, где мир живёт в игре хоста и рассылается по P2P, здесь есть **авторитетный
