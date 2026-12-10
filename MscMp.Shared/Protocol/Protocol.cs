@@ -44,6 +44,7 @@ namespace MscMp.Shared
         ItemRelease = 44,   // C->S: itemId, поза
         ItemTransform = 45, // C->S: я владелец — трансформ (reliable, редкие события)
         NpcBatch = 46,      // authority -> S -> остальные: состояния NPC
+        ItemHeld = 47,      // S->C: string key, int32 playerId (-1 = свободен) — кто держит предмет
 
         // ---- UDP ----
         UdpBind = 50,       // C->S: токен (привязка UDP endpoint к сессии)
@@ -62,7 +63,7 @@ namespace MscMp.Shared
 
     public static class Protocol
     {
-        public const int Version = 1;
+        public const int Version = 2;
         /// <summary>Сетевой идентификатор второй сатсумы (первая — 0).</summary>
         public const int Satsuma2VehicleId = 1;
 

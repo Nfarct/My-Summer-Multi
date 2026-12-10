@@ -28,7 +28,7 @@ namespace MscMp.Client.Game
         public void Reset()
         {
             foreach (var p in _players.Values)
-                if (p.Avatar != null) UnityEngine.Object.Destroy(p.Avatar);
+                DestroyAvatar(p);
             _players.Clear();
             _vehicleDriver.Clear();
         }
@@ -36,21 +36,35 @@ namespace MscMp.Client.Game
         public void AddPlayer(int id, string name)
         {
             if (_players.ContainsKey(id)) return;
-            var avatar = CreateAvatar(name);
-            var rp = new RemotePlayer { Id = id, Name = name, Avatar = avatar };
-            if (avatar != null)
-            {
-                var r = avatar.GetComponent<RemotePlayerRef>();
-                if (r != null) rp.Animator = r.Animator;
-            }
+            var rp = new RemotePlayer { Id = id, Name = name };
             _players[id] = rp;
+            EnsureAvatar(rp);
+        }
+
+        /// <summary>
+        /// Аватар создаётся, как только в сцене есть PLAYER. По README подключаются в главном
+        /// меню — там PLAYER ещё нет, и раньше аватар не создавался никогда (игрок невидим).
+        /// </summary>
+        private static void EnsureAvatar(RemotePlayer rp)
+        {
+            if (rp.Avatar != null || GameAccess.Player == null) return;
+            rp.Avatar = CreateAvatar(rp.Name);
+            if (rp.Avatar == null) return;
+            var r = rp.Avatar.GetComponent<RemotePlayerRef>();
+            if (r != null) rp.Animator = r.Animator;
+        }
+
+        public string GetName(int id)
+        {
+            RemotePlayer p;
+            return _players.TryGetValue(id, out p) ? p.Name : null;
         }
 
         public void RemovePlayer(int id)
         {
             RemotePlayer p;
             if (!_players.TryGetValue(id, out p)) return;
-            if (p.Avatar != null) UnityEngine.Object.Destroy(p.Avatar);
+            DestroyAvatar(p);
             foreach (var kv in new Dictionary<int, int>(_vehicleDriver))
                 if (kv.Value == id) _vehicleDriver.Remove(kv.Key);
             _players.Remove(id);
@@ -81,7 +95,7 @@ namespace MscMp.Client.Game
         public void HandleState(int playerId, PlayerNetState state)
         {
             RemotePlayer p;
-            if (!_players.TryGetValue(playerId, out p) || p.Avatar == null) return;
+            if (!_players.TryGetValue(playerId, out p)) return;
 
             p.Buffer.Add(state);
             if (p.Buffer.Count > 20) p.Buffer.RemoveAt(0);
@@ -106,6 +120,7 @@ namespace MscMp.Client.Game
             float renderTime = Time.time - 0.1f;
             foreach (var p in _players.Values)
             {
+                EnsureAvatar(p);
                 if (p.Avatar == null) continue;
 
                 // едет в технике — прячем аватар (игрок «внутри»), позицию не трогаем
@@ -141,6 +156,26 @@ namespace MscMp.Client.Game
 
         // ---------- аватар ----------
 
+        /// <summary>Удаляем и контейнер DontDestroyOnLoad — раньше он копился при каждом входе.</summary>
+        private static void DestroyAvatar(RemotePlayer p)
+        {
+            if (p.Avatar == null) return;
+            var holder = p.Avatar.transform.parent;
+            UnityEngine.Object.Destroy(holder != null ? holder.gameObject : p.Avatar);
+            p.Avatar = null;
+            p.Animator = null;
+        }
+
+        /// <summary>Новая сцена: аватары-клоны старого PLAYER пересоздадим от нового.</summary>
+        public void OnSceneReload()
+        {
+            foreach (var p in _players.Values)
+            {
+                DestroyAvatar(p);
+                p.Buffer.Clear();
+            }
+        }
+
         private static GameObject CreateAvatar(string name)
         {
             var player = GameAccess.Player;
@@ -159,6 +194,11 @@ namespace MscMp.Client.Game
                 UnityEngine.Object.Destroy(c.gameObject);
             foreach (var a in clone.GetComponentsInChildren<AudioListener>(true))
                 UnityEngine.Object.Destroy(a);
+            // Коллайдеры и физика клона толкали бы машины и предметы локального игрока.
+            foreach (var col in clone.GetComponentsInChildren<Collider>(true))
+                col.enabled = false;
+            foreach (var body in clone.GetComponentsInChildren<Rigidbody>(true))
+                body.isKinematic = true;
 
             var animator = Compat.GetComponentInChildren<Animator>(clone, true);
             var rp = clone.AddComponent<RemoteAvatarTag>();

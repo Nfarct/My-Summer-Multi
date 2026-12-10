@@ -13,6 +13,8 @@ namespace MscMp.Client.Net
 
     /// <summary>
     /// Клиентское сетевое ядро: TCP — надёжные события и сейв, UDP — частые состояния.
+    /// Все обработчики (OnMessage/OnDisconnected) вызываются только из Pump(), т.е. из
+    /// игрового потока Unity.
     /// </summary>
     public sealed class MpConnection
     {
@@ -26,7 +28,9 @@ namespace MscMp.Client.Net
 
         public void Pump()
         {
+            PumpConnect();
             PumpTcp();
+            PumpUdpBind();
             for (int i = 0; i < 256; i++)
             {
                 Action action;
@@ -35,17 +39,24 @@ namespace MscMp.Client.Net
                     if (_events.Count == 0) return;
                     action = _events.Dequeue();
                 }
-                action();
+                // Ошибка в одном обработчике не должна ронять Update мода (MSCLoader его отключит).
+                try { action(); }
+                catch (Exception e) { LogHandlerError("UDP", e); }
             }
         }
 
         private TcpClient _tcp;
         private NetworkStream _stream;
         private UdpClient _udp;
+        private IAsyncResult _connectResult;
+        private int _udpPort;
+        private string _helloName;
+        private string _helloPassword;
         private readonly byte[] _header = new byte[4];
         private byte[] _incoming;
         private int _offset;
         private DateTime _welcomeDeadline;
+        private DateTime _nextUdpBind;
         private Thread _udpThread;
         private volatile bool _running;
         public volatile string HandshakeStatus;
@@ -58,6 +69,8 @@ namespace MscMp.Client.Net
         public int PlayerId { get { return _playerId; } }
         public int Slot { get; private set; }
         public float ServerClock { get; private set; }
+        /// <summary>Растёт при каждом пакете Clock/WakeUp — чтобы применять время только по факту прихода.</summary>
+        public int ClockVersion { get; private set; }
         public int ClockAuthorityId { get; private set; }
         public int NpcAuthorityId { get; private set; }
         public byte FeatureFlags { get; private set; }
@@ -65,35 +78,74 @@ namespace MscMp.Client.Net
 
         public event ServerMessageHandler OnMessage;
         public event Action<string> OnDisconnected;
+        /// <summary>Логгер ошибок обработчиков (задаёт мод).</summary>
+        public Action<string> Log;
 
         public bool HasFeature(int bit) { return (FeatureFlags & (1 << bit)) != 0; }
         public bool IsClockAuthority { get { return _playerId >= 0 && _playerId == ClockAuthorityId; } }
         public bool IsNpcAuthority { get { return _playerId >= 0 && _playerId == NpcAuthorityId; } }
 
+        /// <summary>
+        /// Начать подключение. TCP-connect идёт асинхронно (не морозит игру на недоступном хосте),
+        /// завершается в Pump().
+        /// </summary>
         public void Connect(string host, int tcpPort, int udpPort, string name, string password)
         {
             Disconnect();
 
             _tcp = new TcpClient { NoDelay = true };
-            _tcp.Connect(host, tcpPort);
-            _stream = _tcp.GetStream();
-            HandshakeStatus = "TCP подключён. Ожидаю ответ сервера…";
-            _udp = new UdpClient(0);
-            _udp.Connect(((IPEndPoint)_tcp.Client.RemoteEndPoint).Address, udpPort);
-            _running = true;
-
+            _udpPort = udpPort;
+            _helloName = name;
+            _helloPassword = password ?? string.Empty;
             _incoming = _header;
             _offset = 0;
             _welcomeDeadline = DateTime.UtcNow.AddSeconds(30);
-            _udpThread = new Thread(UdpLoop) { IsBackground = true, Name = "mscmp-udp" };
-            _udpThread.Start();
+            HandshakeStatus = "Соединяюсь с " + host + ":" + tcpPort + "…";
+            _running = true;
+            _connectResult = _tcp.BeginConnect(host, tcpPort, null, null);
+        }
 
-            SendTcp(MsgType.Hello, w =>
+        private void PumpConnect()
+        {
+            if (!_running || _connectResult == null) return;
+            if (!_connectResult.IsCompleted)
             {
-                w.WriteString(Protocol.Version.ToString());
-                w.WriteString(name);
-                w.WriteString(password ?? string.Empty);
-            });
+                if (DateTime.UtcNow > _welcomeDeadline) Fail("Connect timeout (30 s)");
+                return;
+            }
+            var ar = _connectResult;
+            _connectResult = null;
+            try
+            {
+                _tcp.EndConnect(ar);
+                _stream = _tcp.GetStream();
+                HandshakeStatus = "TCP подключён. Ожидаю ответ сервера…";
+
+                var udp = new UdpClient(0);
+                DisableUdpConnReset(udp);
+                udp.Connect(((IPEndPoint)_tcp.Client.RemoteEndPoint).Address, _udpPort);
+                _udp = udp;
+                _udpThread = new Thread(() => UdpLoop(udp)) { IsBackground = true, Name = "mscmp-udp" };
+                _udpThread.Start();
+
+                SendTcp(MsgType.Hello, w =>
+                {
+                    w.WriteString(Protocol.Version.ToString());
+                    w.WriteString(_helloName);
+                    w.WriteString(_helloPassword);
+                });
+            }
+            catch (Exception e)
+            {
+                Fail(e.Message);
+            }
+        }
+
+        private static void DisableUdpConnReset(UdpClient udp)
+        {
+            // Windows: иначе ICMP «port unreachable» роняет Receive с ошибкой 10054.
+            try { udp.Client.IOControl(-1744830452, new byte[] { 0, 0, 0, 0 }, null); }
+            catch { }
         }
 
         public void SetAuthorities(int clockId, int npcId)
@@ -106,8 +158,9 @@ namespace MscMp.Client.Net
         {
             _running = false;
             IsConnected = false;
-            try { _tcp?.Close(); } catch { }
-            try { _udp?.Close(); } catch { }
+            _connectResult = null;
+            try { if (_tcp != null) _tcp.Close(); } catch { }
+            try { if (_udp != null) _udp.Close(); } catch { }
             _tcp = null; _udp = null; _stream = null;
             _playerId = -1;
             _token = 0;
@@ -117,9 +170,26 @@ namespace MscMp.Client.Net
             lock (_events) _events.Clear();
         }
 
+        private void Fail(string reason)
+        {
+            Disconnect();
+            if (OnDisconnected != null) OnDisconnected(reason);
+        }
+
+        /// <summary>
+        /// UdpBind — один датаграмм; если он потерялся, сервер навсегда игнорирует наш UDP.
+        /// Поэтому повторяем его всё время соединения (сервер просто перезаписывает endpoint).
+        /// </summary>
+        private void PumpUdpBind()
+        {
+            if (!IsConnected || _token == 0 || DateTime.UtcNow < _nextUdpBind) return;
+            _nextUdpBind = DateTime.UtcNow.AddSeconds(2);
+            SendUdp(MsgType.UdpBind, w => w.WriteUInt32(_token));
+        }
+
         private void PumpTcp()
         {
-            if (!_running) return;
+            if (!_running || _stream == null) return;
             try
             {
                 for (int i = 0; i < 64; i++)
@@ -155,8 +225,9 @@ namespace MscMp.Client.Net
             }
             catch (Exception error)
             {
-                Disconnect();
-                if (OnDisconnected != null) OnDisconnected(error.Message);
+                // Сюда попадают только ошибки сокета/фрейминга: ошибки обработчиков
+                // перехватываются в HandleTcpPacket и соединение не рвут.
+                Fail(error.Message);
             }
         }
 
@@ -174,36 +245,60 @@ namespace MscMp.Client.Net
                         Slot = r.ReadInt32();
                         _token = r.ReadUInt32();
                         ServerClock = r.ReadSingle();
+                        ClockVersion++;
                         ClockAuthorityId = r.ReadInt32();
                         NpcAuthorityId = r.ReadInt32();
                         WelcomeWallet = r.ReadSingle();
                         FeatureFlags = r.ReadByte();
                         IsConnected = true;
-                        // Сразу привязываем UDP
-                        SendUdp(MsgType.UdpBind, w => w.WriteUInt32(_token));
-                        if (OnMessage != null) OnMessage(type, r);
-                        return;
+                        _nextUdpBind = DateTime.MinValue; // привязать UDP сразу
+                        PumpUdpBind();
+                        break;
                     case MsgType.Kick:
                         string reason = r.ReadString();
-                        Disconnect();
-                        if (OnDisconnected != null) OnDisconnected("кикнут: " + reason);
+                        Fail("кикнут: " + reason);
                         return;
                     case MsgType.Clock:
+                    case MsgType.WakeUp:
                         ServerClock = r.ReadSingle();
-                        break;
+                        ClockVersion++;
+                        // payload нужен и обработчику — перечитаем с начала
+                        Dispatch(type, body);
+                        return;
                 }
-                if (OnMessage != null) OnMessage(type, r);
+                Dispatch(type, r);
             }
         }
 
-        private void UdpLoop()
+        private void Dispatch(MsgType type, byte[] body)
         {
+            using (var r = new PacketReader(body, 1, body.Length - 1))
+                Dispatch(type, r);
+        }
+
+        private void Dispatch(MsgType type, PacketReader r)
+        {
+            if (OnMessage == null) return;
+            try { OnMessage(type, r); }
+            catch (Exception e) { LogHandlerError(type.ToString(), e); }
+        }
+
+        private void LogHandlerError(string what, Exception e)
+        {
+            try { if (Log != null) Log("ошибка обработчика " + what + ": " + e); }
+            catch { }
+        }
+
+        private void UdpLoop(UdpClient udp)
+        {
+            // Сокет передаётся параметром: после переподключения старый поток не должен
+            // подхватить новый сокет из поля _udp.
             var ep = new IPEndPoint(IPAddress.Any, 0);
-            while (_running)
+            while (_running && _udp == udp)
             {
                 try
                 {
-                    byte[] data = _udp.Receive(ref ep);
+                    byte[] data = udp.Receive(ref ep);
                     if (data.Length < 6) continue;
                     var type = (MsgType)data[4];
                     Post(() =>
@@ -212,13 +307,16 @@ namespace MscMp.Client.Net
                             if (OnMessage != null) OnMessage(type, r);
                     });
                 }
+                catch (ObjectDisposedException) { break; }
+                catch (SocketException) { if (!_running || _udp != udp) break; }
                 catch { break; }
             }
         }
 
         public void SendTcp(MsgType type, Action<PacketWriter> fill)
         {
-            if (_stream == null) return;
+            var stream = _stream;
+            if (stream == null) return;
             try
             {
                 using (var w = new PacketWriter())
@@ -228,18 +326,20 @@ namespace MscMp.Client.Net
                     var frame = new byte[body.Length + 4];
                     BitConverter.GetBytes(body.Length).CopyTo(frame, 0);
                     body.CopyTo(frame, 4);
-                    lock (_stream) { _stream.Write(frame, 0, frame.Length); _stream.Flush(); }
+                    lock (stream) { stream.Write(frame, 0, frame.Length); stream.Flush(); }
                 }
             }
-            catch
+            catch (Exception e)
             {
-                if (type == MsgType.Hello) { Disconnect(); throw; }
+                // Разрыв увидит PumpTcp; здесь только не теряем Hello молча.
+                if (type == MsgType.Hello) Fail(e.Message);
             }
         }
 
         public void SendUdp(MsgType type, Action<PacketWriter> fill)
         {
-            if (_udp == null || _token == 0) return;
+            var udp = _udp;
+            if (udp == null || _token == 0) return;
             try
             {
                 using (var w = new PacketWriter())
@@ -249,7 +349,7 @@ namespace MscMp.Client.Net
                     var frame = new byte[payload.Length + 4];
                     BitConverter.GetBytes(_token).CopyTo(frame, 0);
                     payload.CopyTo(frame, 4);
-                    _udp.Send(frame, frame.Length);
+                    udp.Send(frame, frame.Length);
                 }
             }
             catch { }

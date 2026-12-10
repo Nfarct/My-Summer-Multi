@@ -21,7 +21,7 @@ namespace MscMp.Client.Game
         private readonly HashSet<int> _owned = new HashSet<int>();
 
         private float _sendTimer;
-        private float _lastEnterCheck;
+        private ushort _seq;
 
         public int LocalVehicleId { get; private set; } = -1;   // в чём сидим мы
         public int LocalSeatVehicleId { get; private set; } = -1; // пассажир
@@ -55,13 +55,17 @@ namespace MscMp.Client.Game
             {
                 _owned.Remove(vehicleId);
             }
-            RemoteVehicleState st;
-            if (_remote.TryGetValue(vehicleId, out st)) st.OwnerId = ownerId;
+            // Смена владельца: старые снапшоты прошлого водителя больше не применяем —
+            // иначе свободная машина навсегда «приколочена» к последней позиции.
+            _remote.Remove(vehicleId);
+            if (ownerId >= 0 && ownerId != _conn.PlayerId)
+                _remote[vehicleId] = new RemoteVehicleState { VehicleId = vehicleId, OwnerId = ownerId };
         }
 
         /// <summary>Сетевое состояние от владельца (через сервер).</summary>
         public void HandleState(int vehicleId, VehicleNetState state, bool fromServer)
         {
+            if (_owned.Contains(vehicleId)) return; // мы водитель — чужие пакеты игнорируем
             RemoteVehicleState st;
             if (!_remote.TryGetValue(vehicleId, out st))
             {
@@ -127,6 +131,7 @@ namespace MscMp.Client.Game
                 AngularVelocity = ToNet(rb.angularVelocity),
                 Flags = flags,
                 Fuel = -1f,
+                Sequence = _seq++,
             };
             _conn.SendUdp(MsgType.UdpVehicleState, w => w.WriteRaw(state.SerializePayload()));
         }
@@ -136,6 +141,8 @@ namespace MscMp.Client.Game
             var rb = VehicleRegistry.GetRigidbody(vehicleId);
             if (rb == null) return;
 
+            // Владелец пропал/молчит больше 0.5 с — отпускаем физику, а не держим машину в последней точке.
+            if (st.IsStale(Time.time, 0.5f)) return;
             var snap = st.Sample(Time.time);
             if (!snap.HasValue) return;
             var s = snap.Value;
@@ -197,8 +204,22 @@ namespace MscMp.Client.Game
         private int _head;      // следующая ячейка
         private int _count;
 
+        private bool _haveSeq;
+        private ushort _lastSeq;
+        private float _lastPushTime;
+
+        public bool IsStale(float now, float maxAge)
+        {
+            return _count == 0 || now - _lastPushTime > maxAge;
+        }
+
         public void Push(VehicleNetState s)
         {
+            // UDP может переставить пакеты: старые (по 16-битному seq с переполнением) отбрасываем.
+            if (_haveSeq && (short)(s.Sequence - _lastSeq) <= 0) return;
+            _haveSeq = true;
+            _lastSeq = s.Sequence;
+            _lastPushTime = UnityEngine.Time.time;
             _snaps[_head] = new Snap
             {
                 Time = UnityEngine.Time.time,

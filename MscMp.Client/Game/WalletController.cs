@@ -77,7 +77,10 @@ namespace MscMp.Client.Game
             {
                 _firstBalance = false;
                 float initial = GameAccess.GetMoney();
-                if (_serverBalance == 0f && initial > 0f)
+                // Засеваем кошелёк локальными деньгами только для нового игрока. Если сервер
+                // восстановил профиль (bit2), локальные деньги — это деньги хоста из скачанного
+                // сейва, и засев клонировал бы их каждому при переподключении.
+                if (!_conn.HasFeature(2) && _serverBalance == 0f && initial > 0f)
                 {
                     _serverBalance = initial;
                     SendDelta(initial);

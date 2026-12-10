@@ -17,7 +17,8 @@ namespace MscMp.Client.Game
         {
             public string Key;
             public GameObject Object;
-            public int Holder = -1;   // -1 = никто, -2 = удалённый игрок держит
+            public int Holder = -1;   // -1 = никто, -2 = отказ сервера, иначе playerId
+            public bool ClaimPending; // ждём ответ сервера на ItemClaim
         }
 
         private readonly MpConnection _conn;
@@ -29,7 +30,15 @@ namespace MscMp.Client.Game
             _conn = conn;
         }
 
+        /// <summary>Разрыв соединения: держатели сбрасываются, но реестр предметов сцены сохраняется
+        /// (раньше он очищался, и после переподключения без перезагрузки синхронизация предметов пропадала).</summary>
         public void Reset()
+        {
+            foreach (var e in _items) { e.Holder = -1; e.ClaimPending = false; }
+        }
+
+        /// <summary>Новая сцена — старые объекты уничтожены.</summary>
+        public void Clear()
         {
             _items.Clear();
         }
@@ -46,13 +55,10 @@ namespace MscMp.Client.Game
         /// <summary>Регистрация всех дублированных запчастей PartsDoubler.</summary>
         public void RegisterDoubledParts()
         {
-            // PartsDoubler клонирует с суффиксом _MP2; ищем их для синхронизации.
-            var all = UnityEngine.Object.FindObjectsOfType<Transform>();
-            foreach (var t in all)
-            {
-                if (t.name.EndsWith("_MP2", StringComparison.Ordinal))
-                    Register(t.gameObject, t.name);
-            }
+            // Ключи берём из PartsDoubler: одинаковые на всех клиентах и уникальные
+            // (по имени объекта ключи совпадали у одноимённых запчастей).
+            foreach (var kv in PartsDoubler.Clones)
+                Register(kv.Value, kv.Key);
         }
 
         public void HandleClaim(string key, bool ok, int myPlayerId)
@@ -60,10 +66,13 @@ namespace MscMp.Client.Game
             foreach (var e in _items)
             {
                 if (e.Key != key) continue;
-                e.Holder = ok ? myPlayerId : -2;
+                e.ClaimPending = false;
+                if (ok) e.Holder = myPlayerId;
+                else if (e.Holder == myPlayerId || e.Holder == -1) e.Holder = -2;
             }
         }
 
+        /// <summary>ItemHeld от сервера: кто держит предмет (-1 = освобождён).</summary>
         public void HandleRemoteClaim(string key, int remotePlayerId)
         {
             foreach (var e in _items)
@@ -109,11 +118,17 @@ namespace MscMp.Client.Game
                 if (e.Object == null) continue;
 
                 // Мы подняли предмет (родителем стал PLAYER)?
-                bool heldByMe = e.Object.transform.root == GameAccess.Player;
+                // Раньше Transform сравнивался с GameObject — всегда false, синхронизация не работала.
+                var player = GameAccess.Player;
+                bool heldByMe = player != null && e.Object.transform.root == player.transform;
+                if (!heldByMe && e.Holder == -2) e.Holder = -1; // отпустили после отказа
                 if (heldByMe && e.Holder != _conn.PlayerId)
                 {
-                    _conn.SendTcp(MsgType.ItemClaim, w => w.WriteString(e.Key));
-                    e.Holder = _conn.PlayerId;
+                    // Ждём ответ сервера; при отказе (-2) не спамим запросами каждые 100 мс.
+                    if (e.ClaimPending || e.Holder == -2) continue;
+                    var key = e.Key;
+                    _conn.SendTcp(MsgType.ItemClaim, w => w.WriteString(key));
+                    e.ClaimPending = true;
                     continue;
                 }
 

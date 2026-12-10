@@ -52,6 +52,7 @@ namespace MscMp.Server
             _tcpListener = new TcpListener(address, _options.TcpPort);
             _tcpListener.Start();
             _udp = new UdpClient(new IPEndPoint(address, _options.UdpPort));
+            DisableUdpConnReset(_udp);
 
             _tcpThread = new Thread(AcceptLoop) { IsBackground = true, Name = "tcp-accept" };
             _udpThread = new Thread(UdpLoop) { IsBackground = true, Name = "udp-recv" };
@@ -70,6 +71,17 @@ namespace MscMp.Server
             _running = false;
             try { _tcpListener.Stop(); } catch { }
             try { _udp.Close(); } catch { }
+        }
+
+        /// <summary>
+        /// Windows: ICMP «port unreachable» от ушедшего клиента превращается в SocketException 10054
+        /// на следующем Receive. Отключаем это поведение (SIO_UDP_CONNRESET).
+        /// </summary>
+        internal static void DisableUdpConnReset(UdpClient udp)
+        {
+            if (!OperatingSystem.IsWindows()) return;
+            try { udp.Client.IOControl(-1744830452, new byte[] { 0, 0, 0, 0 }, null); }
+            catch { }
         }
 
         private void AcceptLoop()
@@ -118,7 +130,7 @@ namespace MscMp.Server
                     case MsgType.ExitVehicle: OnExitVehicle(session, r); break;
                     case MsgType.ItemClaim: OnItemClaim(session, r); break;
                     case MsgType.ItemRelease: OnItemRelease(session, r); break;
-                    case MsgType.ItemTransform: RelayToOthers(session, type, r, true); break;
+                    case MsgType.ItemTransform: OnItemTransform(session, r); break;
                     case MsgType.NpcBatch: OnNpcBatch(session, r); break;
                     default:
                         Log.Warn("Неизвестный TCP-пакет: " + type);
@@ -129,6 +141,8 @@ namespace MscMp.Server
 
         private void OnHello(ClientSession session, PacketReader r)
         {
+            // Повторный Hello на той же сессии создал бы второго «призрачного» игрока.
+            if (session.HasPlayer) return;
             string version = r.ReadString();
             string name = r.ReadString();
             string password = r.ReadString();
@@ -145,17 +159,11 @@ namespace MscMp.Server
                 session.Close();
                 return;
             }
-            if (_world.PlayerCount >= _options.MaxPlayers)
-            {
-                session.Send((byte)MsgType.Kick, KickPayload("Сервер полон."));
-                session.Close();
-                return;
-            }
-
-            var player = _world.AddPlayer(name, session);
+            string reason;
+            var player = _world.AddPlayer(name, session, out reason);
             if (player == null)
             {
-                session.Send((byte)MsgType.Kick, KickPayload("Сервер полон."));
+                session.Send((byte)MsgType.Kick, KickPayload(reason ?? "Сервер полон."));
                 session.Close();
                 return;
             }
@@ -171,7 +179,8 @@ namespace MscMp.Server
                 w.WriteInt32(_world.ClockAuthorityId);
                 w.WriteInt32(_world.NpcAuthorityId);
                 w.WriteSingle(player.Wallet);
-                w.WriteByte((byte)((1 << 0) | (1 << 1))); // фичи: две сатсумы + двойные запчасти
+                // фичи: bit0 две сатсумы, bit1 двойные запчасти, bit2 кошелёк восстановлен из профиля
+                w.WriteByte((byte)((1 << 0) | (1 << 1) | (player.WalletKnown ? 1 << 2 : 0)));
                 session.Send((byte)MsgType.Welcome, w.ToRawArray());
             }
 
@@ -192,15 +201,9 @@ namespace MscMp.Server
                 }
             }
 
-            // Кто чем владеет
-            lock (_world)
-            {
-                foreach (var kv in _world.VehicleOwners)
-                {
-                    if (kv.Value < 0) continue;
-                    session.Send((byte)MsgType.VehicleOwnership, VehicleOwnerPayload(kv.Key, kv.Value));
-                }
-            }
+            // Кто чем владеет (копия под блокировкой WorldState)
+            foreach (var kv in _world.SnapshotVehicleOwners())
+                session.Send((byte)MsgType.VehicleOwnership, VehicleOwnerPayload(kv.Key, kv.Value));
 
             Log.Info(string.Format("Handshake завершён: '{0}' id={1} slot={2}", player.Name, player.Id, player.Slot));
         }
@@ -269,10 +272,21 @@ namespace MscMp.Server
             Log.Info(string.Format("Сейв мира ({0} файлов) отправлен игроку {1}.", total, player.Id));
         }
 
+        /// <summary>Может ли игрок перезаписать мир своим сейвом.</summary>
+        private bool CanUploadWorld(ServerPlayer player)
+        {
+            if (player == null || player.Id != _world.ClockAuthorityId) return false;
+            string host = _saves.HostName;
+            if (string.IsNullOrEmpty(host) || !_saves.HasSave()) return true;
+            if (string.Equals(host, player.Name, StringComparison.OrdinalIgnoreCase)) return true;
+            // Не хост: только если он на сервере один (хост ушёл и не вернётся сейчас).
+            return _world.PlayerCount <= 1;
+        }
+
         private void OnSaveBegin(ClientSession session, PacketReader r)
         {
             var player = PlayerOf(session);
-            if (player == null || player.Id != _world.ClockAuthorityId) return;
+            if (!CanUploadWorld(player)) return;
             int fileIndex = r.ReadInt32();
             int fileCount = r.ReadInt32();
             string name = r.ReadString();
@@ -300,7 +314,7 @@ namespace MscMp.Server
         private void OnSaveChunk(ClientSession session, PacketReader r)
         {
             var player = PlayerOf(session);
-            if (player == null || player.Id != _world.ClockAuthorityId) return;
+            if (!CanUploadWorld(player)) return;
             int fileIndex = r.ReadInt32();
             byte[] chunk = r.ReadBytes();
 
@@ -322,7 +336,7 @@ namespace MscMp.Server
         private void OnSaveEnd(ClientSession session, PacketReader r)
         {
             var player = PlayerOf(session);
-            if (player == null || player.Id != _world.ClockAuthorityId) return;
+            if (!CanUploadWorld(player)) return;
             int fileIndex = r.ReadInt32();
 
             if (fileIndex == -1)
@@ -349,9 +363,10 @@ namespace MscMp.Server
                         });
                     }
                 }
-                if (player.Id == _world.ClockAuthorityId && _saves.StoreAll(files))
+                if (CanUploadWorld(player) && _saves.StoreAll(files))
                 {
                     player.SaveUploaded = true;
+                    _saves.HostName = player.Name;
                 }
             }
         }
@@ -430,23 +445,26 @@ namespace MscMp.Server
         {
             var player = PlayerOf(session);
             if (player == null) return;
-            player.Sleeping = true;
+            _world.SetSleeping(player, true);
             Log.Info(string.Format("Игрок {0} лёг спать.", player.Name));
-            if (_world.CheckAllSleeping())
-            {
-                // Утро. MSC: сон длится до ~07:00 следующего дня.
-                _world.ClockMinutes = 7f * 60f;
-                _world.WakeEveryone();
-                Broadcast((byte)MsgType.WakeUp, ClockPayload(_world.ClockMinutes), -1);
-                Log.Info("Все спят — наступило утро (07:00).");
-            }
+            TryMorning();
+        }
+
+        /// <summary>Все онлайн спят → утро. Вызывается и при уходе игрока: иначе утро не наступит,
+        /// если последний бодрствующий просто вышел.</summary>
+        private void TryMorning()
+        {
+            // Утро. MSC: сон длится до ~07:00 следующего дня.
+            if (!_world.TryWakeIfAllSleeping(7f * 60f)) return;
+            Broadcast((byte)MsgType.WakeUp, ClockPayload(_world.ClockMinutes), -1);
+            Log.Info("Все спят — наступило утро (07:00).");
         }
 
         private void OnDeath(ClientSession session, PacketReader r)
         {
             var player = PlayerOf(session);
             if (player == null) return;
-            player.Dead = r.ReadBool();
+            _world.SetDead(player, r.ReadBool());
             Log.Warn(string.Format("Игрок {0} {1}.", player.Name, player.Dead ? "умер" : "ожил"));
             using (var w = new PacketWriter())
             {
@@ -460,8 +478,8 @@ namespace MscMp.Server
         {
             var player = PlayerOf(session);
             if (player == null) return;
-            player.Dead = false;
-            player.Sleeping = false;
+            _world.SetDead(player, false);
+            _world.SetSleeping(player, false);
         }
 
         private void OnEnterVehicle(ClientSession session, PacketReader r)
@@ -471,16 +489,17 @@ namespace MscMp.Server
             int vehicleId = r.ReadInt32();
             var seat = (SeatKind)r.ReadByte();
 
-            bool ok = _world.TrySetVehicleOwner(vehicleId, player.Id, seat);
+            int owner;
+            bool ok = _world.TrySetVehicleOwner(vehicleId, player.Id, seat, out owner);
             using (var w = new PacketWriter())
             {
                 w.WriteInt32(vehicleId);
-                w.WriteInt32(ok ? player.Id : (_world.VehicleOwners.ContainsKey(vehicleId) ? _world.VehicleOwners[vehicleId] : -1));
+                w.WriteInt32(owner);
                 w.WriteByte((byte)seat);
-                // Подтверждение тому, кто сел
+                // Подтверждение тому, кто сел (при отказе — кто на самом деле владеет)
                 session.Send((byte)MsgType.EnterVehicle, w.ToRawArray());
-                // Остальным — кто сел
-                Broadcast((byte)MsgType.EnterVehicle, w.ToRawArray(), player.Id);
+                // Остальным — только успешная посадка; отказ им ничего не меняет
+                if (ok) Broadcast((byte)MsgType.EnterVehicle, w.ToRawArray(), player.Id);
             }
         }
 
@@ -510,6 +529,18 @@ namespace MscMp.Server
                 w.WriteBool(ok);
                 session.Send((byte)MsgType.ItemClaim, w.ToRawArray());
             }
+            // Остальные должны знать держателя, иначе оба клиента двигают один предмет.
+            if (ok) Broadcast((byte)MsgType.ItemHeld, ItemHeldPayload(key, player.Id), player.Id);
+        }
+
+        private static byte[] ItemHeldPayload(string key, int playerId)
+        {
+            using (var w = new PacketWriter())
+            {
+                w.WriteString(key);
+                w.WriteInt32(playerId);
+                return w.ToRawArray();
+            }
         }
 
         private void OnItemRelease(ClientSession session, PacketReader r)
@@ -521,9 +552,23 @@ namespace MscMp.Server
             using (var w = new PacketWriter())
             {
                 w.WriteString(key);
-                if (r.Remaining == 28) w.WriteRaw(GetRemaining(r));
+                if (r.Remaining >= 28)
+                {
+                    for (int i = 0; i < 7; i++) w.WriteSingle(r.ReadSingle());
+                }
                 Broadcast((byte)MsgType.ItemRelease, w.ToRawArray(), player.Id);
             }
+        }
+
+        private void OnItemTransform(ClientSession session, PacketReader r)
+        {
+            var player = PlayerOf(session);
+            if (player == null) return;
+            var body = GetRemaining(r);
+            // Только держатель двигает предмет; отправителю эхо не шлём (иначе дёргается в руках).
+            using (var kr = new PacketReader(body, 0, body.Length))
+                if (!_world.IsItemHolder(kr.ReadString(), player.Id)) return;
+            Broadcast((byte)MsgType.ItemTransform, body, player.Id);
         }
 
         private void OnNpcBatch(ClientSession session, PacketReader r)
@@ -544,22 +589,6 @@ namespace MscMp.Server
             var ms = new MemoryStream();
             while (r.Remaining > 0) ms.WriteByte(r.ReadByte());
             return ms.ToArray();
-        }
-
-        private void RelayToOthers(ClientSession session, MsgType type, PacketReader r, bool includeSender)
-        {
-            var player = PlayerOf(session);
-            if (player == null) return;
-            var body = GetRemaining(r);
-            if (includeSender)
-            {
-                // всем, включая отправителя (например подтверждения)
-                Broadcast((byte)type, body, -1);
-            }
-            else
-            {
-                Broadcast((byte)type, body, player.Id);
-            }
         }
 
         // ==================== UDP ====================
@@ -593,13 +622,28 @@ namespace MscMp.Server
                     switch (type)
                     {
                         case MsgType.UdpPlayerState:
-                        case MsgType.UdpVehicleState:
-                        case MsgType.UdpItemState:
                             RelayUdp(owner, type, data);
+                            break;
+                        case MsgType.UdpVehicleState:
+                            // Состояние техники принимаем только от её владельца:
+                            // запоздалые пакеты прошлого водителя дёргали машину.
+                            if (data.Length > 5 && _world.GetVehicleOwner(data[5]) == owner.Id)
+                                RelayUdp(owner, type, data);
+                            break;
+                        case MsgType.UdpItemState:
+                            using (var kr = new PacketReader(data, 5, data.Length - 5))
+                                if (_world.IsItemHolder(kr.ReadString(), owner.Id))
+                                    RelayUdp(owner, type, data);
                             break;
                     }
                 }
-                catch (SocketException) { break; }
+                catch (ObjectDisposedException) { break; }
+                catch (SocketException e)
+                {
+                    // Один ICMP-ответ от ушедшего клиента не должен убивать UDP для всех.
+                    if (!_running) break;
+                    Log.Warn("UdpLoop: " + e.SocketErrorCode);
+                }
                 catch (Exception e)
                 {
                     if (_running) Log.Warn("UdpLoop: " + e.Message);
@@ -669,7 +713,7 @@ namespace MscMp.Server
 
         public void OnPlayerDisconnected(int playerId)
         {
-            _world.RemovePlayer(playerId);
+            var released = _world.RemovePlayer(playerId);
             lock (_uploadGate) _uploads.Remove(playerId);
             using (var w = new PacketWriter())
             {
@@ -678,6 +722,12 @@ namespace MscMp.Server
                 w.WriteInt32(_world.NpcAuthorityId);
                 Broadcast((byte)MsgType.PlayerLeft, w.ToRawArray(), -1);
             }
+            // Освобождённую технику и предметы — всем, иначе у них машина «застывает» на месте.
+            foreach (int vid in released.Vehicles)
+                Broadcast((byte)MsgType.VehicleOwnership, VehicleOwnerPayload(vid, -1), -1);
+            foreach (string key in released.Items)
+                Broadcast((byte)MsgType.ItemHeld, ItemHeldPayload(key, -1), -1);
+            TryMorning();
         }
 
         public void OnSessionClosed(ClientSession session)

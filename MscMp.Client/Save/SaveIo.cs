@@ -63,8 +63,11 @@ namespace MscMp.Client.Save
             if (files.Count == 0) return;
             string dir = SaveDir;
             string staging = dir + "_mp_" + Guid.NewGuid().ToString("N");
-            string backup = Path.Combine(staging, "previous");
+            // Резервная копия своего сейва — в постоянной папке (раньше удалялась вместе со staging,
+            // и одиночный сейв игрока пропадал безвозвратно после первого входа на сервер).
+            string backup = Path.Combine(BackupRoot, DateTime.Now.ToString("yyyyMMdd-HHmmss"));
             Directory.CreateDirectory(dir);
+            Directory.CreateDirectory(staging);
             Directory.CreateDirectory(backup);
             var prepared = new List<string>();
             var installed = new List<string>();
@@ -101,6 +104,25 @@ namespace MscMp.Client.Save
                 throw;
             }
             try { Directory.Delete(staging, true); } catch (IOException) { }
+            PruneBackups(10);
+        }
+
+        /// <summary>Папка с резервными копиями локального сейва (до перезаписи миром сервера).</summary>
+        public static string BackupRoot
+        {
+            get { return SaveDir + "_mp_backup"; }
+        }
+
+        private static void PruneBackups(int keep)
+        {
+            try
+            {
+                var dirs = Directory.GetDirectories(BackupRoot);
+                Array.Sort(dirs, StringComparer.Ordinal);
+                for (int i = 0; i < dirs.Length - keep; i++)
+                    Directory.Delete(dirs[i], true);
+            }
+            catch { }
         }
     }
 }
