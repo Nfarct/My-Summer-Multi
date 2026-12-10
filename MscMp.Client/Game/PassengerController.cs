@@ -18,7 +18,6 @@ namespace MscMp.Client.Game
         private readonly RemotePlayerManager _remotes;
 
         private Transform _preParent;
-        private Vector3 _prePosition;
         private int _seatVehicle = -1;
 
         public PassengerController(MpConnection conn, VehicleSync vehicles, RemotePlayerManager remotes)
@@ -71,7 +70,6 @@ namespace MscMp.Client.Game
             if (player == null) return;
 
             _preParent = player.transform.parent;
-            _prePosition = player.transform.position;
             _seatVehicle = vehicleId;
 
             _vehicles.NotifyEnter(vehicleId, SeatKind.Passenger);
@@ -83,8 +81,7 @@ namespace MscMp.Client.Game
             var player = GameAccess.Player;
             if (player != null)
             {
-                player.transform.SetParent(_preParent, false);
-                player.transform.position = _prePosition;
+                player.transform.SetParent(_preParent, true);
             }
             _vehicles.NotifyExit(_seatVehicle);
             _seatVehicle = -1;

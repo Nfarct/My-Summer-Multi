@@ -96,6 +96,12 @@ namespace MscMp.Client.Net
             });
         }
 
+        public void SetAuthorities(int clockId, int npcId)
+        {
+            ClockAuthorityId = clockId;
+            NpcAuthorityId = npcId;
+        }
+
         public void Disconnect()
         {
             _running = false;

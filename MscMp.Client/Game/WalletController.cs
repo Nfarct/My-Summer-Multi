@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 using MscMp.Shared;
 using MscMp.Client.Net;
@@ -20,7 +21,9 @@ namespace MscMp.Client.Game
         private bool _haveBalance = false;
         private float _lastLocal = 0f;
         private bool _haveLocal = false;
+        private bool _firstBalance = true;
         private float _reconcileTimer;
+        private readonly Queue<float> _pending = new Queue<float>();
 
         public float Balance { get { return _serverBalance; } }
         public bool Ready { get { return _haveBalance && GameAccess.MoneyFound; } }
@@ -32,15 +35,54 @@ namespace MscMp.Client.Game
 
         public void Reset()
         {
+            _serverBalance = 0f;
             _haveBalance = false;
+            _firstBalance = true;
+            _pending.Clear();
             _haveLocal = false;
+            _reconcileTimer = 0f;
+        }
+
+        public void OnGameLoaded()
+        {
+            _haveLocal = false;
+            _reconcileTimer = 0f;
         }
 
         /// <summary>WalletSet от сервера (твой баланс).</summary>
         public void HandleWalletSet(float balance)
         {
-            _serverBalance = balance;
+            float unsent = _haveLocal && GameAccess.MoneyFound ? GameAccess.GetMoney() - _lastLocal : 0f;
+            if (_pending.Count > 0) _pending.Dequeue();
+            _serverBalance = Math.Max(0f, balance);
+            foreach (float delta in _pending)
+                _serverBalance = Math.Max(0f, _serverBalance + delta);
+            if (Mathf.Abs(unsent) > 0.01f)
+            {
+                SendDelta(unsent);
+                _serverBalance = Math.Max(0f, _serverBalance + unsent);
+            }
             _haveBalance = true;
+            if (!GameAccess.MoneyFound)
+            {
+                _haveLocal = false;
+                return;
+            }
+            InitializeOrApply();
+        }
+
+        private void InitializeOrApply()
+        {
+            if (_firstBalance)
+            {
+                _firstBalance = false;
+                float initial = GameAccess.GetMoney();
+                if (_serverBalance == 0f && initial > 0f)
+                {
+                    _serverBalance = initial;
+                    SendDelta(initial);
+                }
+            }
             ApplyToGame();
         }
 
@@ -50,6 +92,8 @@ namespace MscMp.Client.Game
             float local = GameAccess.GetMoney();
             if (Mathf.Abs(local - _serverBalance) > 0.5f)
                 GameAccess.SetMoney(_serverBalance);
+            _lastLocal = GameAccess.GetMoney();
+            _haveLocal = true;
         }
 
         public void Update(float dt)
@@ -63,8 +107,15 @@ namespace MscMp.Client.Game
             float local = GameAccess.GetMoney();
             if (!_haveLocal)
             {
-                _lastLocal = local;
-                _haveLocal = true;
+                if (_haveBalance)
+                {
+                    InitializeOrApply();
+                }
+                else
+                {
+                    _lastLocal = local;
+                    _haveLocal = true;
+                }
                 return;
             }
 
@@ -75,14 +126,8 @@ namespace MscMp.Client.Game
             {
                 // Локальные деньги изменились (мы что-то купили/продали/получили).
                 // Дельта уходит ТОЛЬКО на наш кошелёк на сервере.
-                float newBalance = _serverBalance + delta;
-                _conn.SendTcp(MsgType.WalletDelta, w =>
-                {
-                    w.WriteSingle(delta);
-                    w.WriteByte(0); // причина: 0 = общая (аудит: расширить причинами)
-                });
-                // Локально уже «применили» — сервер пришлёт подтверждение WalletSet.
-                _serverBalance = newBalance;
+                SendDelta(delta);
+                _serverBalance = Math.Max(0f, _serverBalance + delta);
                 ApplyToGame();
             }
             else if (_haveBalance)
@@ -90,6 +135,16 @@ namespace MscMp.Client.Game
                 // Подтягиваем отображение к серверу (на случай рассинхрона)
                 ApplyToGame();
             }
+        }
+
+        private void SendDelta(float delta)
+        {
+            _pending.Enqueue(delta);
+            _conn.SendTcp(MsgType.WalletDelta, w =>
+            {
+                w.WriteSingle(delta);
+                w.WriteByte(0);
+            });
         }
     }
 }

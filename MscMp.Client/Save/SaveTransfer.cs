@@ -65,7 +65,7 @@ namespace MscMp.Client.Save
             int fileIndex = r.ReadInt32();
             byte[] chunk = r.ReadBytes();
             IncomingFile f;
-            if (_incoming.TryGetValue(fileIndex, out f))
+            if (_incoming.TryGetValue(fileIndex, out f) && chunk.Length <= f.Size - f.Data.Length)
                 f.Data.Write(chunk, 0, chunk.Length);
         }
 
@@ -80,29 +80,22 @@ namespace MscMp.Client.Save
                 var f = kv.Value;
                 if (f.Data.Length != f.Size) continue;
                 byte[] data = f.Data.ToArray();
-                // Проверка целостности, если клиент умеет SHA256 (net35 — SHA256Managed)
-                try
-                {
-                    byte[] actual;
+                byte[] actual;
 #if NET35
-                    using (var sha = new SHA256Managed()) actual = sha.ComputeHash(data);
+                using (var sha = new SHA256Managed()) actual = sha.ComputeHash(data);
 #else
-                    actual = SHA256.HashData(data);
+                actual = SHA256.HashData(data);
 #endif
-                    if (f.Sha != null && f.Sha.Length == actual.Length)
-                    {
-                        bool ok = true;
-                        for (int i = 0; i < actual.Length; i++)
-                            if (actual[i] != f.Sha[i]) { ok = false; break; }
-                        if (!ok) continue;
-                    }
-                }
-                catch { }
+                if (f.Sha == null || f.Sha.Length != actual.Length) continue;
+                bool valid = true;
+                for (int i = 0; i < actual.Length; i++)
+                    if (actual[i] != f.Sha[i]) { valid = false; break; }
+                if (!valid) continue;
                 files.Add(new SaveIo.SaveFile { Name = f.Name, Data = data });
             }
             _incoming.Clear();
 
-            if (_expectedFiles >= 0 && files.Count >= _expectedFiles)
+            if ((_expectedFiles == -1 && files.Count == 0) || files.Count == _expectedFiles)
             {
                 ReceivedFiles = files;
                 IsComplete = true;

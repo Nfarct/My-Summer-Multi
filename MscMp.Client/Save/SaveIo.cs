@@ -58,34 +58,49 @@ namespace MscMp.Client.Save
             return result;
         }
 
-        /// <summary>Атомарно записать сейв (в temp, затем перезапись).</summary>
         public static void WriteAll(List<SaveFile> files)
         {
+            if (files.Count == 0) return;
             string dir = SaveDir;
+            string staging = dir + "_mp_" + Guid.NewGuid().ToString("N");
+            string backup = Path.Combine(staging, "previous");
             Directory.CreateDirectory(dir);
-            string tmp = dir + "_mp_tmp";
-            if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
-            Directory.CreateDirectory(tmp);
-
-            foreach (var f in files)
+            Directory.CreateDirectory(backup);
+            var prepared = new List<string>();
+            var installed = new List<string>();
+            foreach (var file in files)
             {
-                string safe = Path.GetFileName(f.Name);
-                try { File.WriteAllBytes(Path.Combine(tmp, safe), f.Data); }
-                catch { }
+                if (Array.IndexOf(SaveFiles, file.Name) < 0)
+                    throw new IOException("Unknown save file: " + file.Name);
+                File.WriteAllBytes(Path.Combine(staging, file.Name), file.Data);
+                string original = Path.Combine(dir, file.Name);
+                if (File.Exists(original)) File.Copy(original, Path.Combine(backup, file.Name));
+                prepared.Add(file.Name);
             }
 
-            // подменяем только файлы мира
-            foreach (var name in SaveFiles)
+            try
             {
-                try
+                foreach (var name in prepared)
                 {
-                    string src = Path.Combine(tmp, name);
-                    if (File.Exists(src))
-                        File.Copy(src, Path.Combine(dir, name), true);
+                    string original = Path.Combine(dir, name);
+                    string source = Path.Combine(staging, name);
+                    if (File.Exists(original)) File.Replace(source, original, null);
+                    else File.Move(source, original);
+                    installed.Add(name);
                 }
-                catch { }
             }
-            try { Directory.Delete(tmp, true); } catch { }
+            catch
+            {
+                foreach (var name in installed)
+                {
+                    string original = Path.Combine(dir, name);
+                    string previous = Path.Combine(backup, name);
+                    if (File.Exists(previous)) File.Copy(previous, original, true);
+                    else File.Delete(original);
+                }
+                throw;
+            }
+            try { Directory.Delete(staging, true); } catch (IOException) { }
         }
     }
 }

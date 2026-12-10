@@ -57,6 +57,8 @@ namespace MscMp.Client
         private bool _pendingConnect;
         private bool _pendingSaveRequest;
         private bool _saveApplied;
+        private bool _reloadForSave;
+        private bool CanUploadSave => _gameLoaded && _conn.IsConnected && _conn.IsClockAuthority && !_pendingSaveRequest && !_reloadForSave;
         private string _status = "не подключено";
         private float _stateTimer;
         private ushort _seq;
@@ -76,6 +78,7 @@ namespace MscMp.Client
 
         private void MenuLoad()
         {
+            _gameLoaded = false;
             LoadConfig();
             InitComponents();
             LogLine("Мод загружен (меню). Настройте сервер и подключитесь. F4 — окно.");
@@ -84,7 +87,10 @@ namespace MscMp.Client
         private void GameLoad()
         {
             _gameLoaded = true;
+            _reloadForSave = false;
+            _saveUploadTimer = 120f;
             GameAccess.Probe();
+            _wallet.OnGameLoaded();
             LogLine("Доступ к игре: " + GameAccess.ProbeReport());
 
             VehicleRegistry.Scan();
@@ -97,7 +103,6 @@ namespace MscMp.Client
                 PartsDoubler.Run();
 
             _items.RegisterDoubledParts();
-            _saveApplied = false;
 
             DevAudit.Run(); // глубокий дамп игровых объектов в Mods\MscMpAudit.txt
 
@@ -111,7 +116,7 @@ namespace MscMp.Client
 
         private void GameSaved()
         {
-            if (_conn != null && _conn.IsConnected)
+            if (_conn != null && CanUploadSave)
             {
                 _saveTransfer.Upload(_conn);
                 LogLine("Сейв отправлен на сервер.");
@@ -125,15 +130,7 @@ namespace MscMp.Client
             if (_conn != null) return;
             _conn = new MpConnection();
             _conn.OnMessage += HandleMessage;
-            _conn.OnDisconnected += reason =>
-            {
-                _status = "отключено: " + reason;
-                _vehicles.Reset();
-                _remotes.Reset();
-                _items.Reset();
-                _npcs.Reset();
-                LogLine(_status);
-            };
+            _conn.OnDisconnected += ResetSession;
 
             _vehicles = new VehicleSync(_conn);
             _remotes = new RemotePlayerManager();
@@ -147,7 +144,6 @@ namespace MscMp.Client
             _chat.OnSend += text =>
             {
                 _conn.SendTcp(MsgType.Chat, w => w.WriteString(text));
-                _chat.AddMessage(_menu.PlayerName, text);
             };
         }
 
@@ -164,6 +160,23 @@ namespace MscMp.Client
 
         // ---------- per-frame ----------
 
+        private void ResetSession(string reason)
+        {
+            _passenger.Exit();
+            _vehicles.Reset();
+            _remotes.Reset();
+            _items.Reset();
+            _npcs.Reset();
+            _wallet.Reset();
+            _chat.CloseInput();
+            _saveTransfer.Reset();
+            _pendingSaveRequest = false;
+            _reloadForSave = false;
+            _lastDrivenVehicle = -1;
+            _status = reason;
+            LogLine(reason);
+        }
+
         private void Tick()
         {
             if (_conn == null) return;
@@ -173,7 +186,7 @@ namespace MscMp.Client
             {
                 _menu.DisconnectOnNextFrame = false;
                 _conn.Disconnect();
-                _status = "не подключено";
+                ResetSession("не подключено");
             }
             if (_menu.StopHost)
             {
@@ -200,7 +213,17 @@ namespace MscMp.Client
             }
 
             if (Input.GetKeyDown(_menuKey)) _menu.Visible = !_menu.Visible;
-            if (Input.GetKeyDown(_chatKey) && _conn.IsConnected && !_chat.Typing) _chat.OpenInput();
+            if (_chat.Typing)
+            {
+                if (Input.GetKeyDown(KeyCode.Escape))
+                    _chat.CloseInput();
+                else if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter))
+                    _chat.SubmitInput();
+            }
+            else if (Input.GetKeyDown(_chatKey) && _gameLoaded && _conn.IsConnected)
+            {
+                _chat.OpenInput();
+            }
 
             if (!_gameLoaded || !_conn.IsConnected) return;
 
@@ -217,7 +240,7 @@ namespace MscMp.Client
             UpdateDriverState();
 
             // Пассажир
-            if (Input.GetKeyDown(_passengerKey))
+            if (!_chat.Typing && Input.GetKeyDown(_passengerKey))
             {
                 if (_passenger.IsPassenger) _passenger.Exit();
                 else
@@ -228,7 +251,7 @@ namespace MscMp.Client
             }
             _passenger.Update();
 
-            if (Input.GetKeyDown(_sleepKey))
+            if (!_chat.Typing && Input.GetKeyDown(_sleepKey))
             {
                 _conn.SendTcp(MsgType.SleepRequest, w => { });
                 LogLine("SleepRequest отправлен.");
@@ -256,7 +279,7 @@ namespace MscMp.Client
             if (_saveUploadTimer <= 0f)
             {
                 _saveUploadTimer = 120f;
-                if (_gameLoaded) _saveTransfer.Upload(_conn);
+                if (CanUploadSave) _saveTransfer.Upload(_conn);
             }
 
             // Статус HUD
@@ -281,6 +304,7 @@ namespace MscMp.Client
             var player = GameAccess.Player;
             if (player == null) return;
 
+            if (_passenger.IsPassenger) return;
             int driven = -1;
             for (int id = 0; id < 16; id++)
             {
@@ -364,6 +388,8 @@ namespace MscMp.Client
                     // Welcome уже разобран в MpConnection; здесь догружаем мир
                     LogLine(string.Format("Добро пожаловать! id={0} slot={1}", _conn.PlayerId, _conn.Slot));
                     _wallet.HandleWalletSet(_conn.WelcomeWallet);
+                    _saveTransfer.Reset();
+                    _saveApplied = false;
                     _pendingSaveRequest = true;
                     _conn.SendTcp(MsgType.SaveRequest, w => { });
                     break;
@@ -381,6 +407,8 @@ namespace MscMp.Client
                 case MsgType.PlayerLeft:
                 {
                     int id = r.ReadInt32();
+                    if (r.Remaining >= 8)
+                        _conn.SetAuthorities(r.ReadInt32(), r.ReadInt32());
                     _remotes.RemovePlayer(id);
                     _chat.AddMessage("*", "игрок " + id + " отключился");
                     break;
@@ -416,7 +444,7 @@ namespace MscMp.Client
                 {
                     int id = r.ReadInt32();
                     string text = r.ReadString();
-                    _chat.AddMessage("игрок " + id, text);
+                    _chat.AddMessage(id == _conn.PlayerId ? _menu.PlayerName : "игрок " + id, text);
                     break;
                 }
 
@@ -430,9 +458,10 @@ namespace MscMp.Client
 
                 case MsgType.WalletSet:
                 {
-                    r.ReadInt32(); // playerId (сервер шлёт всем их значения)
+                    int playerId = r.ReadInt32();
                     float balance = r.ReadSingle();
-                    _wallet.HandleWalletSet(balance);
+                    if (playerId == _conn.PlayerId)
+                        _wallet.HandleWalletSet(balance);
                     break;
                 }
 
@@ -458,6 +487,7 @@ namespace MscMp.Client
                     int vehicleId = r.ReadInt32();
                     int playerId = r.ReadInt32();
                     var seat = (SeatKind)r.ReadByte();
+                    if (seat != SeatKind.Driver) break;
                     if (playerId != _conn.PlayerId)
                     {
                         _remotes.NotifyEnterVehicle(playerId, vehicleId);
@@ -522,10 +552,12 @@ namespace MscMp.Client
                 case MsgType.SaveChunk: _saveTransfer.HandleSaveChunk(r); break;
                 case MsgType.SaveEnd:
                     _saveTransfer.HandleSaveEnd(r);
+                    _pendingSaveRequest = !_saveTransfer.IsComplete;
                     if (_saveTransfer.IsComplete && _saveTransfer.ReceivedFiles != null)
                     {
                         SaveIo.WriteAll(_saveTransfer.ReceivedFiles);
                         _saveApplied = true;
+                        _reloadForSave = _gameLoaded && _saveTransfer.ReceivedFiles.Count > 0;
                         _status = "сейв мира применён";
                         LogLine("Сейв мира применён (" + _saveTransfer.ReceivedFiles.Count + " файлов).");
                     }

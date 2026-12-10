@@ -24,6 +24,8 @@ namespace MscMp.Server
         public SaveManager(string dataDir, string worldName)
         {
             _dir = Path.Combine(dataDir, worldName);
+            if (!Directory.Exists(_dir) && Directory.Exists(_dir + ".previous"))
+                Directory.Move(_dir + ".previous", _dir);
             Directory.CreateDirectory(_dir);
         }
 
@@ -59,7 +61,7 @@ namespace MscMp.Server
         }
 
         /// <summary>Атомарно заменить сейв мира.</summary>
-        public void StoreAll(List<SaveFile> files)
+        public bool StoreAll(List<SaveFile> files)
         {
             string tmp = _dir + ".tmp";
             lock (_gate)
@@ -73,15 +75,28 @@ namespace MscMp.Server
                         string safeName = Path.GetFileName(f.Name); // защита от path traversal
                         File.WriteAllBytes(Path.Combine(tmp, safeName), f.Data);
                     }
-                    if (Directory.Exists(_dir)) Directory.Delete(_dir, true);
-                    Directory.Move(tmp, _dir);
+                    string previous = _dir + ".previous";
+                    if (Directory.Exists(_dir))
+                    {
+                        if (Directory.Exists(previous)) Directory.Delete(previous, true);
+                        Directory.Move(_dir, previous);
+                    }
+                    try { Directory.Move(tmp, _dir); }
+                    catch
+                    {
+                        if (!Directory.Exists(_dir) && Directory.Exists(previous))
+                            Directory.Move(previous, _dir);
+                        throw;
+                    }
                     Log.Info(string.Format("Сейв мира обновлён: {0} файлов, {1} байт.",
                         files.Count, files.TrueForAll(f => f.Data != null) ? SumSize(files) : 0));
+                    return true;
                 }
                 catch (Exception e)
                 {
                     Log.Error("Не удалось сохранить сейв мира: " + e.Message);
                     try { if (Directory.Exists(tmp)) Directory.Delete(tmp, true); } catch { }
+                    return false;
                 }
             }
         }

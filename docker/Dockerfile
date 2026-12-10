@@ -24,12 +24,12 @@ USER mscmp
 COPY --from=build /app/publish .
 
 # TCP — события/сейв, UDP — состояния игроков/техники
-EXPOSE 7777/tcp 7778/udp
+EXPOSE 17877/tcp 17878/udp
 
 VOLUME ["/app/data"]
 
-ENV MSCMP_TCP_PORT=7777 \
-    MSCMP_UDP_PORT=7778 \
+ENV MSCMP_TCP_PORT=17877 \
+    MSCMP_UDP_PORT=17878 \
     MSCMP_PASSWORD="" \
     MSCMP_WORLD=world \
     MSCMP_DATA=/app/data

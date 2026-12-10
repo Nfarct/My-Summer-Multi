@@ -33,6 +33,8 @@ namespace MscMp.Server
         {
             public string Name;
             public int Size;
+            public int Count;
+            public byte[] Hash;
             public MemoryStream Data = new MemoryStream();
         }
 
@@ -270,7 +272,7 @@ namespace MscMp.Server
         private void OnSaveBegin(ClientSession session, PacketReader r)
         {
             var player = PlayerOf(session);
-            if (player == null) return;
+            if (player == null || player.Id != _world.ClockAuthorityId) return;
             int fileIndex = r.ReadInt32();
             int fileCount = r.ReadInt32();
             string name = r.ReadString();
@@ -280,25 +282,25 @@ namespace MscMp.Server
             if (fileCount <= 0 || fileCount > 64 || fileIndex < 0 || fileIndex >= fileCount)
                 return;
             string safeName = Path.GetFileName(name);
-            if (safeName != name || size > 64 * 1024 * 1024)
+            if (safeName != name || string.IsNullOrEmpty(safeName) || size < 0 || size > 64 * 1024 * 1024 || sha.Length != 32)
                 return;
 
             lock (_uploadGate)
             {
                 Dictionary<int, PendingFile> dict;
-                if (!_uploads.TryGetValue(player.Id, out dict))
+                if (fileIndex == 0 || !_uploads.TryGetValue(player.Id, out dict))
                 {
                     dict = new Dictionary<int, PendingFile>();
                     _uploads[player.Id] = dict;
                 }
-                dict[fileIndex] = new PendingFile { Name = safeName, Size = size };
+                dict[fileIndex] = new PendingFile { Name = safeName, Size = size, Count = fileCount, Hash = sha };
             }
         }
 
         private void OnSaveChunk(ClientSession session, PacketReader r)
         {
             var player = PlayerOf(session);
-            if (player == null) return;
+            if (player == null || player.Id != _world.ClockAuthorityId) return;
             int fileIndex = r.ReadInt32();
             byte[] chunk = r.ReadBytes();
 
@@ -308,6 +310,11 @@ namespace MscMp.Server
                 if (!_uploads.TryGetValue(player.Id, out dict)) return;
                 PendingFile f;
                 if (!dict.TryGetValue(fileIndex, out f)) return;
+                if (chunk.Length > f.Size - f.Data.Length)
+                {
+                    _uploads.Remove(player.Id);
+                    return;
+                }
                 f.Data.Write(chunk, 0, chunk.Length);
             }
         }
@@ -315,7 +322,7 @@ namespace MscMp.Server
         private void OnSaveEnd(ClientSession session, PacketReader r)
         {
             var player = PlayerOf(session);
-            if (player == null) return;
+            if (player == null || player.Id != _world.ClockAuthorityId) return;
             int fileIndex = r.ReadInt32();
 
             if (fileIndex == -1)
@@ -325,21 +332,25 @@ namespace MscMp.Server
                 {
                     Dictionary<int, PendingFile> dict;
                     if (!_uploads.TryGetValue(player.Id, out dict)) return;
+                    _uploads.Remove(player.Id);
+                    if (!dict.TryGetValue(0, out var first) || dict.Count != first.Count) return;
+                    var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                     files = new List<SaveManager.SaveFile>();
                     foreach (var kv in dict)
                     {
-                        if (kv.Value.Data.Length != kv.Value.Size) continue;
+                        var file = kv.Value;
+                        if (kv.Key >= first.Count || file.Count != first.Count || file.Data.Length != file.Size || !names.Add(file.Name)) return;
+                        byte[] data = file.Data.ToArray();
+                        if (!System.Security.Cryptography.SHA256.HashData(data).AsSpan().SequenceEqual(file.Hash)) return;
                         files.Add(new SaveManager.SaveFile
                         {
                             Name = kv.Value.Name,
-                            Data = kv.Value.Data.ToArray(),
+                            Data = data,
                         });
                     }
-                    _uploads.Remove(player.Id);
                 }
-                if (files.Count > 0)
+                if (player.Id == _world.ClockAuthorityId && _saves.StoreAll(files))
                 {
-                    _saves.StoreAll(files);
                     player.SaveUploaded = true;
                 }
             }
@@ -388,9 +399,6 @@ namespace MscMp.Server
             Log.Info(string.Format("[wallet] {0} {1:+#.##;-#.##;0} mk (причина {2}) -> баланс {3:0.##}",
                 player.Name, delta, reason, player.Wallet));
             SendWalletTo(player);
-            // Другим тоже присылаем их кошельки (мир общий — их локальные деньги могли «поплыть» от чужих операций)
-            foreach (var other in _world.Snapshot())
-                if (other.IsConnected) SendWalletTo(other);
         }
 
         private void SendWalletTo(ServerPlayer player)
@@ -481,7 +489,7 @@ namespace MscMp.Server
             var player = PlayerOf(session);
             if (player == null) return;
             int vehicleId = r.ReadInt32();
-            _world.ReleaseVehicle(vehicleId, player.Id);
+            if (!_world.ReleaseVehicle(vehicleId, player.Id)) return;
             using (var w = new PacketWriter())
             {
                 w.WriteInt32(vehicleId);
@@ -509,10 +517,11 @@ namespace MscMp.Server
             var player = PlayerOf(session);
             if (player == null) return;
             string key = r.ReadString();
-            _world.ReleaseItem(key, player.Id);
+            if (!_world.ReleaseItem(key, player.Id)) return;
             using (var w = new PacketWriter())
             {
                 w.WriteString(key);
+                if (r.Remaining == 28) w.WriteRaw(GetRemaining(r));
                 Broadcast((byte)MsgType.ItemRelease, w.ToRawArray(), player.Id);
             }
         }
@@ -665,6 +674,8 @@ namespace MscMp.Server
             using (var w = new PacketWriter())
             {
                 w.WriteInt32(playerId);
+                w.WriteInt32(_world.ClockAuthorityId);
+                w.WriteInt32(_world.NpcAuthorityId);
                 Broadcast((byte)MsgType.PlayerLeft, w.ToRawArray(), -1);
             }
         }

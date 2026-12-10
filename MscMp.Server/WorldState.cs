@@ -81,7 +81,7 @@ namespace MscMp.Server
                 {
                     Id = _nextPlayerId++,
                     Name = string.IsNullOrEmpty(name) ? "Player" : name,
-                    Slot = usedSlots,
+                    Slot = Enumerable.Range(0, _options.MaxPlayers).First(slot => !_players.Any(p => p.IsConnected && p.Slot == slot)),
                     Wallet = 0f,
                     Session = session,
                     UdpToken = (uint)System.Security.Cryptography.RandomNumberGenerator.GetInt32(1, int.MaxValue),
@@ -112,13 +112,6 @@ namespace MscMp.Server
 
                 if (ClockAuthorityId == id) ClockAuthorityId = _players.FirstOrDefault(q => q.IsConnected)?.Id ?? -1;
                 if (NpcAuthorityId == id) NpcAuthorityId = _players.FirstOrDefault(q => q.IsConnected)?.Id ?? -1;
-
-                // Слоты пересчитываем, чтобы слот 1 не «провисал» после выхода игрока 0
-                int slot = 0;
-                foreach (var q in _players.Where(q => q.IsConnected).OrderBy(q => q.Id))
-                    q.Slot = slot++;
-
-                Log.Info(string.Format("Игрок '{0}' (id={1}) вышел.", p.Name, p.Id));
             }
         }
 
@@ -128,7 +121,7 @@ namespace MscMp.Server
             {
                 if (vehicleId < 0 || vehicleId >= (int)VehicleId.Count) return false;
                 int cur = VehicleOwners[vehicleId];
-                if (cur == -1 || cur == playerId || seat == SeatKind.Driver)
+                if (seat == SeatKind.Driver && (cur == -1 || cur == playerId))
                 {
                     VehicleOwners[vehicleId] = playerId;
                     return true;
@@ -138,12 +131,13 @@ namespace MscMp.Server
             }
         }
 
-        public void ReleaseVehicle(int vehicleId, int playerId)
+        public bool ReleaseVehicle(int vehicleId, int playerId)
         {
             lock (_gate)
             {
-                if (VehicleOwners.TryGetValue(vehicleId, out int cur) && cur == playerId)
-                    VehicleOwners[vehicleId] = -1;
+                if (!(VehicleOwners.TryGetValue(vehicleId, out int cur) && cur == playerId)) return false;
+                VehicleOwners[vehicleId] = -1;
+                return true;
             }
         }
 
@@ -163,13 +157,13 @@ namespace MscMp.Server
             }
         }
 
-        public void ReleaseItem(string itemKey, int playerId)
+        public bool ReleaseItem(string itemKey, int playerId)
         {
             lock (_gate)
             {
-                int cur;
-                if (ItemHolders.TryGetValue(itemKey, out cur) && cur == playerId)
-                    ItemHolders.Remove(itemKey);
+                if (!(ItemHolders.TryGetValue(itemKey, out int cur) && cur == playerId)) return false;
+                ItemHolders.Remove(itemKey);
+                return true;
             }
         }
 
@@ -195,10 +189,15 @@ namespace MscMp.Server
         /// <summary>Дельта денег засчитывается ТОЛЬКО кошельку указанного игрока.</summary>
         public void ApplyWalletDelta(int playerId, float delta)
         {
+            if (float.IsNaN(delta) || float.IsInfinity(delta) || Math.Abs(delta) > 1000000f)
+            {
+                Log.Info(string.Format("[wallet] Игрок id={0}: отклонена недопустимая дельта {1}", playerId, delta));
+                return;
+            }
             lock (_gate)
             {
                 var p = _players.FirstOrDefault(x => x.Id == playerId);
-                if (p != null) p.Wallet += delta;
+                if (p != null) p.Wallet = Math.Max(0f, p.Wallet + delta);
             }
         }
     }
