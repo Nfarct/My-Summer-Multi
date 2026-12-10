@@ -1,0 +1,75 @@
+using System;
+
+namespace MscMp.Shared
+{
+    /// <summary>
+    /// Типы сообщений протокола. Первый байт каждого пакета.
+    /// TCP — надёжный канал (события, чат, сейв, сделки), UDP — частые состояния (трансформы).
+    /// </summary>
+    public enum MsgType : byte
+    {
+        // ---- TCP: рукопожатие ----
+        Hello = 1,          // C->S: строка версии, имя, пароль
+        Welcome = 2,        // S->C: id игрока, слот, токен UDP, время суток
+        Kick = 3,           // S->C: причина
+        Ping = 4,           // обе стороны
+        Pong = 5,
+
+        // ---- TCP: игроки ----
+        PlayerJoined = 10,  // S->C: id, имя, слот
+        PlayerLeft = 11,    // S->C: id
+
+        // ---- TCP: сейв мира ----
+        SaveRequest = 20,   // C->S
+        SaveBegin = 21,     // S->C: имя файла, размер, sha256
+        SaveChunk = 22,     // S->C / C->S: индекс, данные
+        SaveEnd = 23,       // C->S: подтверждение/завершение загрузки сейва на сервер
+
+        // ---- TCP: состояние ----
+        Chat = 30,          // обе стороны: текст
+        Vitals = 31,        // C->S свои виталсы; S->C виталсы других
+        WalletDelta = 32,   // C->S: дельта денег + причина
+        WalletSet = 33,     // S->C: твоё значение кошелька
+        Clock = 34,         // S->C: время суток; C->S (clock authority): новое время
+        SleepRequest = 35,  // C->S: лёг спать
+        WakeUp = 36,        // S->C: всем — утро наступило
+        Death = 37,         // C->S: умер; S->C: другой игрок умер
+        Respawn = 38,       // C->S: точка возрождения
+
+        // ---- TCP: техника и предметы ----
+        EnterVehicle = 40,  // C->S: vehicleId, место (водитель/пассажир); S->C: relay
+        ExitVehicle = 41,   // C->S: vehicleId
+        VehicleOwnership = 42, // S->C: кто владеет состоянием техники
+        ItemClaim = 43,     // C->S: itemId — я держу/передвигаю
+        ItemRelease = 44,   // C->S: itemId, поза
+        ItemTransform = 45, // C->S: я владелец — трансформ (reliable, редкие события)
+        NpcBatch = 46,      // authority -> S -> остальные: состояния NPC
+
+        // ---- UDP ----
+        UdpBind = 50,       // C->S: токен (привязка UDP endpoint к сессии)
+        UdpPlayerState = 51,// C->S / S->C(+playerId): поза игрока
+        UdpVehicleState = 52,// C->S / S->C(+vehicleId): трансформ техники
+        UdpItemState = 53,  // поза держимого предмета
+    }
+
+    /// <summary>Место в технике.</summary>
+    public enum SeatKind : byte
+    {
+        None = 0,
+        Driver = 1,
+        Passenger = 2,
+    }
+
+    public static class Protocol
+    {
+        public const int Version = 1;
+        /// <summary>Сетевой идентификатор второй сатсумы (первая — 0).</summary>
+        public const int Satsuma2VehicleId = 1;
+
+        public const int DefaultTcpPort = 7777;
+        public const int DefaultUdpPort = 7778;
+
+        /// <summary>Размер чанка при передаче сейва по TCP.</summary>
+        public const int SaveChunkSize = 64 * 1024;
+    }
+}

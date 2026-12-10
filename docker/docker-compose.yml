@@ -1,0 +1,24 @@
+# Мультиплеерный сервер My Summer Car
+# Запуск:  docker compose up -d --build
+# Логи:    docker compose logs -f
+services:
+  mscmp:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    container_name: mscmp-server
+    restart: unless-stopped
+    ports:
+      - "7777:7777/tcp"
+      - "7778:7778/udp"
+    environment:
+      # Пароль сервера (пусто = без пароля). Лучше задать!
+      MSCMP_PASSWORD: ""
+      # Имя мира = подпапка data/<world> с сейвом
+      MSCMP_WORLD: "world"
+    volumes:
+      # Сейв мира и состояние сервера живут тут (бэкапьте!)
+      - mscmp-data:/app/data
+
+volumes:
+  mscmp-data:

@@ -1,0 +1,592 @@
+using System;
+using System.IO;
+using UnityEngine;
+using MSCLoader;
+using MscMp.Shared;
+using MscMp.Client.Net;
+using MscMp.Client.Game;
+using MscMp.Client.Save;
+using MscMp.Client.Ui;
+
+namespace MscMp.Client
+{
+    /// <summary>
+    /// Точка входа мода (MSCLoader). Оркестрирует сеть, синхронизацию и UI.
+    /// </summary>
+    public class MscMpClient : Mod
+    {
+        public override string ID => "MscMpClient";
+        public override string Name => "MSC Multiplayer (dedicated server)";
+        public override string Author => "MysumerMulti";
+        public override string Version => "0.1.0";
+        public override string Description =>
+            "Мультиплеер через выделенный сервер: 2 сатсумы, раздельные кошельки/виталсы, пассажирские места.";
+
+        // Хуки регистрируются через SetupFunction (формат MSCLoader 1.4+)
+        public override void ModSetup()
+        {
+            SetupFunction(Setup.OnMenuLoad, MenuLoad);
+            SetupFunction(Setup.OnLoad, GameLoad);
+            SetupFunction(Setup.OnNewGame, NewGameStarted);
+            SetupFunction(Setup.OnSave, GameSaved);
+            SetupFunction(Setup.Update, Tick);
+            SetupFunction(Setup.OnGUI, DrawUi);
+        }
+
+        // ---------- настройки ----------
+        private MpConnection _conn;
+        private VehicleSync _vehicles;
+        private RemotePlayerManager _remotes;
+        private PassengerController _passenger;
+        private WalletController _wallet;
+        private VitalsController _vitals;
+        private ClockSync _clock;
+        private ItemSync _items;
+        private NpcSync _npcs;
+        private readonly SaveTransfer _saveTransfer = new SaveTransfer();
+
+        private readonly MpMenu _menu = new MpMenu();
+        private readonly ChatOverlay _chat = new ChatOverlay();
+
+        private KeyCode _chatKey = KeyCode.Return;
+        private KeyCode _passengerKey = KeyCode.F;
+        private KeyCode _sleepKey = KeyCode.F5;
+        private KeyCode _menuKey = KeyCode.F4;
+
+        private bool _gameLoaded;
+        private bool _pendingConnect;
+        private bool _pendingSaveRequest;
+        private bool _saveApplied;
+        private string _status = "не подключено";
+        private float _stateTimer;
+        private ushort _seq;
+        private Vector3 _lastPos;
+        private int _lastDrivenVehicle = -1;
+        private float _saveUploadTimer;
+
+        private static string _logPrefix = "[MscMp] ";
+
+        public static void LogLine(string msg)
+        {
+            try { ModConsole.Log(_logPrefix + msg); }
+            catch { Debug.Log(_logPrefix + msg); }
+        }
+
+        // ---------- lifecycle ----------
+
+        private void MenuLoad()
+        {
+            LoadConfig();
+            InitComponents();
+            LogLine("Мод загружен (меню). Настройте сервер и подключитесь. F4 — окно.");
+        }
+
+        private void GameLoad()
+        {
+            _gameLoaded = true;
+            GameAccess.Probe();
+            LogLine("Доступ к игре: " + GameAccess.ProbeReport());
+
+            VehicleRegistry.Scan();
+            if (_conn.HasFeature(0))
+            {
+                if (SecondSatsuma.EnsureCreated())
+                    LogLine("Вторая сатсума создана.");
+            }
+            if (_conn.HasFeature(1))
+                PartsDoubler.Run();
+
+            _items.RegisterDoubledParts();
+            _saveApplied = false;
+
+            DevAudit.Run(); // глубокий дамп игровых объектов в Mods\MscMpAudit.txt
+
+            LogLine("Техника найдена: " + VehicleRegistryReport());
+        }
+
+        private void NewGameStarted()
+        {
+            // Новая игра — запчасти ещё не разложены; повторим после загрузки сцены.
+        }
+
+        private void GameSaved()
+        {
+            if (_conn != null && _conn.IsConnected)
+            {
+                _saveTransfer.Upload(_conn);
+                LogLine("Сейв отправлен на сервер.");
+            }
+        }
+
+        // ---------- init ----------
+
+        private void InitComponents()
+        {
+            if (_conn != null) return;
+            _conn = new MpConnection();
+            _conn.OnMessage += HandleMessage;
+            _conn.OnDisconnected += reason =>
+            {
+                _status = "отключено: " + reason;
+                _vehicles.Reset();
+                _remotes.Reset();
+                _items.Reset();
+                _npcs.Reset();
+                LogLine(_status);
+            };
+
+            _vehicles = new VehicleSync(_conn);
+            _remotes = new RemotePlayerManager();
+            _wallet = new WalletController(_conn);
+            _vitals = new VitalsController(_conn);
+            _clock = new ClockSync(_conn);
+            _items = new ItemSync(_conn);
+            _npcs = new NpcSync(_conn);
+            _passenger = new PassengerController(_conn, _vehicles, _remotes);
+
+            _chat.OnSend += text =>
+            {
+                _conn.SendTcp(MsgType.Chat, w => w.WriteString(text));
+                _chat.AddMessage(_menu.PlayerName, text);
+            };
+        }
+
+        private static string VehicleRegistryReport()
+        {
+            var found = new System.Text.StringBuilder();
+            for (int i = 0; i < 11; i++)
+            {
+                var go = VehicleRegistry.Get(i);
+                if (go != null) found.Append(((VehicleId)i).ToString()).Append(" ");
+            }
+            return found.ToString().TrimEnd();
+        }
+
+        // ---------- per-frame ----------
+
+        private void Tick()
+        {
+            if (_conn == null) return;
+
+            // Подключение запрошено в меню
+            if (_menu.ConnectOnNextFrame)
+            {
+                _menu.ConnectOnNextFrame = false;
+                DoConnect();
+            }
+
+            if (Input.GetKeyDown(_menuKey)) _menu.Visible = !_menu.Visible;
+            if (Input.GetKeyDown(_chatKey) && _conn.IsConnected && !_chat.Typing) _chat.OpenInput();
+
+            if (!_gameLoaded || !_conn.IsConnected) return;
+
+            float dt = Time.deltaTime;
+
+            // Скачивание сейва мира при первом входе
+            if (!_saveApplied && _pendingSaveRequest)
+            {
+                // Сейв пишется ДО загрузки сцены — если уже в игре, применим при следующей загрузке.
+                _status = "получен сейв мира — перезайдите (меню → Continue), чтобы применить";
+            }
+
+            // Кто ведёт технику, в которой сидим мы
+            UpdateDriverState();
+
+            // Пассажир
+            if (Input.GetKeyDown(_passengerKey))
+            {
+                if (_passenger.IsPassenger) _passenger.Exit();
+                else
+                {
+                    int offer = _passenger.GetOffer();
+                    if (offer >= 0) _passenger.EnterAsPassenger(offer);
+                }
+            }
+            _passenger.Update();
+
+            if (Input.GetKeyDown(_sleepKey))
+            {
+                _conn.SendTcp(MsgType.SleepRequest, w => { });
+                LogLine("SleepRequest отправлен.");
+            }
+
+            // Шлём своё состояние
+            _stateTimer -= dt;
+            if (_stateTimer <= 0f)
+            {
+                _stateTimer = 1f / 15f;
+                SendPlayerState();
+            }
+
+            // Контроллеры
+            _wallet.Update(dt);
+            _vitals.Update(dt);
+            _clock.Update(dt);
+            _vehicles.Update(dt);
+            _remotes.Update(dt);
+            _items.Update(dt);
+            _npcs.Update(dt);
+
+            // Периодический аплоад сейва (подстраховка)
+            _saveUploadTimer -= dt;
+            if (_saveUploadTimer <= 0f)
+            {
+                _saveUploadTimer = 120f;
+                if (_gameLoaded) _saveTransfer.Upload(_conn);
+            }
+
+            // Статус HUD
+            _status = string.Format("{0} | id={1} slot={2} | часы: {3} | кошелёк: {4:0} mk | игроков онлайн: {5}",
+                _conn.IsConnected ? "онлайн" : "оффлайн",
+                _conn.PlayerId,
+                _conn.Slot,
+                FormatClock(_conn.ServerClock),
+                _wallet.Balance,
+                _remotes.Count + 1);
+        }
+
+        private string FormatClock(float minutes)
+        {
+            int h = ((int)(minutes / 60f)) % 24;
+            int m = ((int)minutes) % 60;
+            return string.Format("{0:00}:{1:00}", h, m);
+        }
+
+        private void UpdateDriverState()
+        {
+            var player = GameAccess.Player;
+            if (player == null) return;
+
+            int driven = -1;
+            for (int id = 0; id < 16; id++)
+            {
+                var go = VehicleRegistry.Get(id);
+                if (go == null) continue;
+                if (player.transform.IsChildOf(go.transform))
+                {
+                    driven = id;
+                    break;
+                }
+            }
+
+            if (driven != _lastDrivenVehicle)
+            {
+                if (_lastDrivenVehicle >= 0)
+                    _vehicles.NotifyExit(_lastDrivenVehicle);
+                if (driven >= 0)
+                    _vehicles.NotifyEnter(driven, SeatKind.Driver);
+                _lastDrivenVehicle = driven;
+            }
+        }
+
+        private void SendPlayerState()
+        {
+            var player = GameAccess.Player;
+            if (player == null) return;
+
+            Vector3 pos = player.transform.position;
+            Vector3 vel = (pos - _lastPos) * 15f;
+            _lastPos = pos;
+
+            var flags = PlayerFlags.None;
+            if (_vehicles.LocalVehicleId >= 0) flags |= PlayerFlags.InVehicle;
+            if (_passenger.IsPassenger) flags |= PlayerFlags.Sit;
+
+            var st = PlayerNetState.Create();
+            st.Position = new NetVector3(pos.x, pos.y, pos.z);
+            st.Rotation = new NetQuaternion(
+                player.transform.rotation.x, player.transform.rotation.y,
+                player.transform.rotation.z, player.transform.rotation.w);
+            st.Speed = new Vector3(vel.x, 0, vel.z).magnitude;
+            st.Flags = flags;
+            st.Sequence = _seq++;
+
+            _conn.SendUdp(MsgType.UdpPlayerState, w => w.WriteRaw(st.SerializePayload()));
+        }
+
+        // ---------- connect ----------
+
+        private void DoConnect()
+        {
+            try
+            {
+                int tcpPort = int.Parse(_menu.TcpPort);
+                int udpPort = int.Parse(_menu.UdpPort);
+                SaveConfig();
+                _conn.Connect(_menu.Host, tcpPort, udpPort, _menu.PlayerName, _menu.Password);
+                _status = "подключаюсь...";
+            }
+            catch (Exception e)
+            {
+                _status = "ошибка подключения: " + e.Message;
+                LogLine(_status);
+            }
+        }
+
+        // ---------- message router ----------
+
+        private void HandleMessage(MsgType type, PacketReader r)
+        {
+            switch (type)
+            {
+                case MsgType.Welcome:
+                    // Welcome уже разобран в MpConnection; здесь догружаем мир
+                    LogLine(string.Format("Добро пожаловать! id={0} slot={1}", _conn.PlayerId, _conn.Slot));
+                    _wallet.HandleWalletSet(_conn.WelcomeWallet);
+                    _pendingSaveRequest = true;
+                    _conn.SendTcp(MsgType.SaveRequest, w => { });
+                    break;
+
+                case MsgType.PlayerJoined:
+                {
+                    int id = r.ReadInt32();
+                    string name = r.ReadString();
+                    r.ReadInt32(); // slot
+                    _remotes.AddPlayer(id, name);
+                    _chat.AddMessage("*", name + " подключился");
+                    break;
+                }
+
+                case MsgType.PlayerLeft:
+                {
+                    int id = r.ReadInt32();
+                    _remotes.RemovePlayer(id);
+                    _chat.AddMessage("*", "игрок " + id + " отключился");
+                    break;
+                }
+
+                case MsgType.UdpPlayerState:
+                {
+                    int owner = r.ReadInt32();
+                    var st = PlayerNetState.Deserialize(r);
+                    _remotes.HandleState(owner, st);
+                    break;
+                }
+
+                case MsgType.UdpVehicleState:
+                {
+                    int owner = r.ReadInt32();
+                    var st = VehicleNetState.Deserialize(r);
+                    _vehicles.HandleState(st.Vehicle, st, true);
+                    break;
+                }
+
+                case MsgType.UdpItemState:
+                {
+                    r.ReadInt32(); // owner
+                    string key = r.ReadString();
+                    var p = new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+                    var q = new Quaternion(r.ReadSingle(), r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+                    _items.HandleRemoteTransform(key, p, q);
+                    break;
+                }
+
+                case MsgType.Chat:
+                {
+                    int id = r.ReadInt32();
+                    string text = r.ReadString();
+                    _chat.AddMessage("игрок " + id, text);
+                    break;
+                }
+
+                case MsgType.Vitals:
+                {
+                    int id = r.ReadInt32();
+                    var v = VitalsState.Deserialize(r);
+                    if (id != _conn.PlayerId) _vitals.HandleRemote(v);
+                    break;
+                }
+
+                case MsgType.WalletSet:
+                {
+                    r.ReadInt32(); // playerId (сервер шлёт всем их значения)
+                    float balance = r.ReadSingle();
+                    _wallet.HandleWalletSet(balance);
+                    break;
+                }
+
+                case MsgType.Clock:
+                    // уже в _conn.ServerClock
+                    break;
+
+                case MsgType.WakeUp:
+                    _clock.HandleWakeUp();
+                    _chat.AddMessage("*", "наступило утро");
+                    break;
+
+                case MsgType.Death:
+                {
+                    int id = r.ReadInt32();
+                    bool dead = r.ReadBool();
+                    _remotes.HandleDeath(id, dead);
+                    break;
+                }
+
+                case MsgType.EnterVehicle:
+                {
+                    int vehicleId = r.ReadInt32();
+                    int playerId = r.ReadInt32();
+                    var seat = (SeatKind)r.ReadByte();
+                    if (playerId != _conn.PlayerId)
+                    {
+                        _remotes.NotifyEnterVehicle(playerId, vehicleId);
+                        _vehicles.HandleOwnership(vehicleId, playerId);
+                    }
+                    else
+                    {
+                        _vehicles.HandleOwnership(vehicleId, playerId);
+                    }
+                    break;
+                }
+
+                case MsgType.ExitVehicle:
+                {
+                    int vehicleId = r.ReadInt32();
+                    int playerId = r.ReadInt32();
+                    _remotes.NotifyExitVehicle(playerId, vehicleId);
+                    if (playerId != _conn.PlayerId)
+                        _vehicles.HandleOwnership(vehicleId, -1);
+                    break;
+                }
+
+                case MsgType.VehicleOwnership:
+                {
+                    int vehicleId = r.ReadInt32();
+                    int ownerId = r.ReadInt32();
+                    _vehicles.HandleOwnership(vehicleId, ownerId);
+                    break;
+                }
+
+                case MsgType.ItemClaim:
+                {
+                    string key = r.ReadString();
+                    bool ok = r.ReadBool();
+                    _items.HandleClaim(key, ok, _conn.PlayerId);
+                    break;
+                }
+
+                case MsgType.ItemRelease:
+                {
+                    string key = r.ReadString();
+                    _items.HandleRemoteRelease(key);
+                    if (r.Remaining >= 28)
+                    {
+                        var p = new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+                        var q = new Quaternion(r.ReadSingle(), r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+                        _items.HandleRemoteTransform(key, p, q);
+                    }
+                    break;
+                }
+
+                case MsgType.ItemTransform:
+                {
+                    string key = r.ReadString();
+                    var p = new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+                    var q = new Quaternion(r.ReadSingle(), r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+                    _items.HandleRemoteTransform(key, p, q);
+                    break;
+                }
+
+                case MsgType.SaveBegin: _saveTransfer.HandleSaveBegin(r); break;
+                case MsgType.SaveChunk: _saveTransfer.HandleSaveChunk(r); break;
+                case MsgType.SaveEnd:
+                    _saveTransfer.HandleSaveEnd(r);
+                    if (_saveTransfer.IsComplete && _saveTransfer.ReceivedFiles != null)
+                    {
+                        SaveIo.WriteAll(_saveTransfer.ReceivedFiles);
+                        _saveApplied = true;
+                        _status = "сейв мира применён";
+                        LogLine("Сейв мира применён (" + _saveTransfer.ReceivedFiles.Count + " файлов).");
+                    }
+                    break;
+
+                case MsgType.NpcBatch:
+                    _npcs.HandleBatch(r);
+                    break;
+
+                case MsgType.Pong:
+                    break;
+            }
+        }
+
+        // ---------- GUI ----------
+
+        private void DrawUi()
+        {
+            if (_menu.Visible)
+            {
+                GUILayout.Window(424242, new Rect(20, 20, 300, 320), _menu.DrawWindow, "MSC Multiplayer");
+            }
+
+            if (_gameLoaded)
+            {
+                MpMenu.DrawStatus(new Rect(10, 10, 560, 24),
+                    _status + (_passenger.IsPassenger ? " | пассажир" : ""));
+                _chat.Draw();
+
+                int offer = _passenger.GetOffer();
+                if (offer >= 0 && !_passenger.IsPassenger)
+                {
+                    GUI.Label(new Rect(Screen.width / 2f - 150, Screen.height * 0.6f, 400, 24),
+                        "[F] Сесть пассажиром в " + ((VehicleId)offer));
+                }
+            }
+        }
+
+        // ---------- config ----------
+
+        private string ConfigPath
+        {
+            get
+            {
+                try
+                {
+                    // рядом с папкой Mods — куда угодно внутри игры; безопасный путь:
+                    return Path.Combine(Application.persistentDataPath, "mscmp_client.cfg");
+                }
+                catch
+                {
+                    return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "mscmp_client.cfg");
+                }
+            }
+        }
+
+        private void LoadConfig()
+        {
+            try
+            {
+                if (!File.Exists(ConfigPath)) return;
+                foreach (var line in File.ReadAllLines(ConfigPath))
+                {
+                    int eq = line.IndexOf('=');
+                    if (eq <= 0) continue;
+                    string k = line.Substring(0, eq).Trim();
+                    string v = line.Substring(eq + 1).Trim();
+                    switch (k)
+                    {
+                        case "host": _menu.Host = v; break;
+                        case "tcp": _menu.TcpPort = v; break;
+                        case "udp": _menu.UdpPort = v; break;
+                        case "name": _menu.PlayerName = v; break;
+                    }
+                }
+            }
+            catch { }
+        }
+
+        private void SaveConfig()
+        {
+            try
+            {
+                File.WriteAllLines(ConfigPath, new[]
+                {
+                    "host=" + _menu.Host,
+                    "tcp=" + _menu.TcpPort,
+                    "udp=" + _menu.UdpPort,
+                    "name=" + _menu.PlayerName,
+                });
+            }
+            catch { }
+        }
+    }
+}

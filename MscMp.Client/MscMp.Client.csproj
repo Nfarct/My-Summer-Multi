@@ -1,0 +1,58 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Сборка мода требует сборок игры. Скопируйте GamePaths.user.props.example -> GamePaths.user.props
+    и укажите путь к папке игры (там, где mysummercar.exe).
+  -->
+  <Import Project="GamePaths.user.props" Condition="Exists('GamePaths.user.props')" />
+
+  <PropertyGroup>
+    <TargetFramework>net35</TargetFramework>
+    <LangVersion>7.3</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <AssemblyName>MscMpClient</AssemblyName>
+    <RootNamespace>MscMp.Client</RootNamespace>
+    <GamePath Condition="'$(GamePath)' == ''">E:\My Summer Car</GamePath>
+    <ManagedPath Condition="Exists('$(GamePath)\MySummerCar_Data\Managed')">$(GamePath)\MySummerCar_Data\Managed</ManagedPath>
+    <ManagedPath Condition="'$(ManagedPath)' == ''">$(GamePath)\mysummercar_Data\Managed</ManagedPath>
+    <OutputPath>$(GamePath)\Mods\</OutputPath>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <!-- ссылочные сборки .NET 3.5 для компиляции на современном SDK -->
+    <MSBuildWarningsAsMessages>MSB3270</MSBuildWarningsAsMessages>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies.net35" Version="1.0.3" PrivateAssets="all" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="UnityEngine">
+      <HintPath>$(ManagedPath)\UnityEngine.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Assembly-CSharp">
+      <HintPath>$(ManagedPath)\Assembly-CSharp.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="PlayMaker">
+      <HintPath>$(ManagedPath)\PlayMaker.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="MSCLoader">
+      <HintPath>$(ManagedPath)\MSCLoader.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\MscMp.Shared\MscMp.Shared.csproj" />
+  </ItemGroup>
+
+  <Target Name="CopySharedDll" AfterTargets="Build">
+    <!-- Зависимости лежат в Mods\References — иначе MSCLoader пытается грузить их как моды -->
+    <Copy SourceFiles="$(MSBuildProjectDirectory)\..\MscMp.Shared\bin\$(Configuration)\net35\MscMp.Shared.dll"
+          DestinationFolder="$(OutputPath)References\" SkipUnchangedFiles="true" />
+  </Target>
+
+</Project>

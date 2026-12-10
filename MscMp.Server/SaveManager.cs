@@ -1,0 +1,96 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Security.Cryptography;
+
+namespace MscMp.Server
+{
+    /// <summary>
+    /// Хранение сейва мира на сервере. Сейв — набор файлов из папки сохранений игры.
+    /// Входящий сейв пишется во временную папку и атомарно подменяет текущий.
+    /// </summary>
+    public sealed class SaveManager
+    {
+        public sealed class SaveFile
+        {
+            public string Name;
+            public byte[] Data;
+            public byte[] Sha256;
+        }
+
+        private readonly string _dir;
+        private readonly object _gate = new object();
+
+        public SaveManager(string dataDir, string worldName)
+        {
+            _dir = Path.Combine(dataDir, worldName);
+            Directory.CreateDirectory(_dir);
+        }
+
+        public bool HasSave()
+        {
+            lock (_gate)
+                return Directory.Exists(_dir) && Directory.GetFiles(_dir).Length > 0;
+        }
+
+        public List<SaveFile> LoadAll()
+        {
+            var result = new List<SaveFile>();
+            lock (_gate)
+            {
+                foreach (var path in Directory.GetFiles(_dir))
+                {
+                    try
+                    {
+                        result.Add(new SaveFile
+                        {
+                            Name = Path.GetFileName(path),
+                            Data = File.ReadAllBytes(path),
+                            Sha256 = SHA256.HashData(File.ReadAllBytes(path)),
+                        });
+                    }
+                    catch (Exception e)
+                    {
+                        Log.Warn("Не удалось прочитать файл сейва " + path + ": " + e.Message);
+                    }
+                }
+            }
+            return result;
+        }
+
+        /// <summary>Атомарно заменить сейв мира.</summary>
+        public void StoreAll(List<SaveFile> files)
+        {
+            string tmp = _dir + ".tmp";
+            lock (_gate)
+            {
+                try
+                {
+                    if (Directory.Exists(tmp)) Directory.Delete(tmp, true);
+                    Directory.CreateDirectory(tmp);
+                    foreach (var f in files)
+                    {
+                        string safeName = Path.GetFileName(f.Name); // защита от path traversal
+                        File.WriteAllBytes(Path.Combine(tmp, safeName), f.Data);
+                    }
+                    if (Directory.Exists(_dir)) Directory.Delete(_dir, true);
+                    Directory.Move(tmp, _dir);
+                    Log.Info(string.Format("Сейв мира обновлён: {0} файлов, {1} байт.",
+                        files.Count, files.TrueForAll(f => f.Data != null) ? SumSize(files) : 0));
+                }
+                catch (Exception e)
+                {
+                    Log.Error("Не удалось сохранить сейв мира: " + e.Message);
+                    try { if (Directory.Exists(tmp)) Directory.Delete(tmp, true); } catch { }
+                }
+            }
+        }
+
+        private static long SumSize(List<SaveFile> files)
+        {
+            long s = 0;
+            foreach (var f in files) if (f.Data != null) s += f.Data.Length;
+            return s;
+        }
+    }
+}
