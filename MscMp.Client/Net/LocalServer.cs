@@ -7,6 +7,9 @@ namespace MscMp.Client.Net
     internal sealed class LocalServer
     {
         private Process _process;
+        private StreamWriter _log;
+        private readonly object _logGate = new object();
+        private string _logPath;
         private volatile bool _ready;
         public volatile string Lobby;
         private DateTime _deadline;
@@ -23,6 +26,8 @@ namespace MscMp.Client.Net
                 throw new FileNotFoundException("Установите папку Server из комплекта мода: " + exe);
 
             Directory.CreateDirectory(data);
+            _logPath = Path.Combine(data, "server.log");
+            _log = new StreamWriter(_logPath, false) { AutoFlush = true };
             var start = new ProcessStartInfo(exe, "--local-host")
             {
                 UseShellExecute = false, CreateNoWindow = true,
@@ -32,14 +37,30 @@ namespace MscMp.Client.Net
             start.EnvironmentVariables["MSCMP_DATA"] = data;
             start.EnvironmentVariables["MSCMP_WORLD"] = "world";
             start.EnvironmentVariables["MSCMP_PASSWORD"] = password;
-            start.EnvironmentVariables["MSCMP_TCP_PORT"] = "7777";
-            start.EnvironmentVariables["MSCMP_UDP_PORT"] = "7778";
+            start.EnvironmentVariables["MSCMP_TCP_PORT"] = "17877";
+            start.EnvironmentVariables["MSCMP_UDP_PORT"] = "17878";
             var child = new Process { StartInfo = start };
             _ready = false;
             Lobby = "Создаётся лобби Porthole…";
-            child.OutputDataReceived += (s, e) => { if (e.Data == "MSCMP_READY") _ready = true;
-                else if (e.Data != null && e.Data.StartsWith("MSCMP_CODE ")) Lobby = "Код для друга: " + e.Data.Substring(11);
-                else if (e.Data == "MSCMP_LOBBY_ERROR") Lobby = "Лобби недоступно. Проверьте Steam и Porthole или создайте лобби вручную."; };
+            child.OutputDataReceived += (s, e) =>
+            {
+                if (e.Data == null) return;
+                lock (_logGate)
+                    if (_log != null) _log.WriteLine("{0:yyyy-MM-dd HH:mm:ss} {1}", DateTime.Now, e.Data);
+                string line = e.Data.Trim();
+                if (line == "MSCMP_READY") _ready = true;
+                else if (line.StartsWith("MSCMP_CODE "))
+                {
+                    // The server starts Porthole only after both game ports are listening.
+                    _ready = true;
+                    Lobby = "Код для друга: " + line.Substring(11);
+                }
+                else if (line.StartsWith("MSCMP_LOBBY_ERROR"))
+                {
+                    string error = line.Substring("MSCMP_LOBBY_ERROR".Length).Trim();
+                    Lobby = "Лобби Porthole недоступно" + (error.Length > 0 ? ": " + error : ". Проверьте Steam и Porthole.");
+                }
+            };
             try
             {
                 child.Start();
@@ -49,6 +70,7 @@ namespace MscMp.Client.Net
             {
                 try { child.StandardInput.Close(); } catch (InvalidOperationException) { }
                 child.Dispose();
+                CloseLog();
                 throw;
             }
             _process = child;
@@ -63,10 +85,11 @@ namespace MscMp.Client.Net
             if (!Active) return false;
             if (_process.HasExited)
             {
-                Status = Stopping ? Status : "Сервер завершился. Проверьте, свободны ли TCP 7777 и UDP 7778.";
+                Status = Stopping ? Status : "Сервер завершился (код " + _process.ExitCode + "). Подробности: " + _logPath;
                 _process.Dispose();
                 _process = null;
                 Starting = Stopping = false;
+                CloseLog();
             }
             else if (Starting && _ready)
             {
@@ -87,8 +110,20 @@ namespace MscMp.Client.Net
             if (!Active || Stopping) return;
             Starting = false;
             Stopping = true;
-            _process.StandardInput.Close();
+            try { _process.StandardInput.Close(); }
+            catch (InvalidOperationException) { }
+            catch (IOException) { }
             Status = "Домашний сервер остановлен.";
+        }
+
+        private void CloseLog()
+        {
+            lock (_logGate)
+            {
+                if (_log == null) return;
+                _log.Dispose();
+                _log = null;
+            }
         }
     }
 }

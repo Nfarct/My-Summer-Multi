@@ -27,8 +27,12 @@ namespace MscMp.Server
                 System.Diagnostics.Process lobby = null;
                 try
                 {
-                    try { lobby = Porthole.Start(); }
-                    catch (Exception) { Console.WriteLine("MSCMP_LOBBY_ERROR"); }
+                    try { lobby = Porthole.Start(options.TcpPort, options.UdpPort); }
+                    catch (Exception e)
+                    {
+                        Log.Error("Porthole: " + e.Message);
+                        Console.WriteLine("MSCMP_LOBBY_ERROR " + e.Message);
+                    }
                     Console.ReadLine();
                 }
                 finally

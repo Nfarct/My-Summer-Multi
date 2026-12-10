@@ -1,0 +1,95 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+
+env:
+  IMAGE: ghcr.io/${{ github.repository_owner }}/mscmp-server
+
+jobs:
+  # Сборка сервера и тест-клиента (без игры — клиент-мод собирается только
+  # на машине с игрой, т.к. требует её сборки).
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Restore
+        run: dotnet restore MysumerMulti.sln
+
+      - name: Build
+        run: dotnet build MysumerMulti.sln -c Release --no-restore
+
+      - name: Smoke test (server + 2 фейковых игрока)
+        run: |
+          set -e
+          dotnet run --project MscMp.Server -c Release --no-build -- \
+            --tcp-port 17777 --udp-port 17778 --password smoke &
+          server_pid=$!
+          trap 'kill $server_pid 2>/dev/null || true' EXIT
+          sleep 4
+          dotnet run --project MscMp.TestClient -c Release --no-build -- \
+            --tcp-port 17777 --udp-port 17778 --name Alice --password smoke --duration 6 &
+          alice_pid=$!
+          sleep 2
+          dotnet run --project MscMp.TestClient -c Release --no-build -- \
+            --tcp-port 17777 --udp-port 17778 --name Bob --password smoke --duration 4
+          wait $alice_pid
+
+      - name: Publish server
+        run: dotnet publish MscMp.Server -c Release -o publish/server /p:UseAppHost=false
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: mscmp-server
+          path: publish/server
+          retention-days: 14
+
+  # Публикация Docker-образа в GitHub Container Registry (только на push в main и тегах)
+  docker:
+    runs-on: ubuntu-latest
+    if: github.event_name == 'push'
+    needs: build
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Docker meta
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.IMAGE }}
+          tags: |
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=sha
+
+      - name: Build and push
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max

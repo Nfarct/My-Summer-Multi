@@ -9,16 +9,19 @@ namespace MscMp.Client.Ui
     public sealed class MpMenu
     {
         public string Host = "127.0.0.1";
-        public string TcpPort = "7777";
-        public string UdpPort = "7778";
+        public string TcpPort = "17877";
+        public string UdpPort = "17878";
         public string PlayerName = "Player";
         public string Password = string.Empty;
         public bool ConnectOnNextFrame;
+        public bool DisconnectOnNextFrame;
+        public bool Connected;
+        public bool Connecting;
         public bool StartHost;
         public bool StopHost;
         public bool PortholeMode;
-        public string GuestTcp = "7777";
-        public string GuestUdp = "7778";
+        public string GuestTcp = "17877";
+        public string GuestUdp = "17878";
         internal readonly Net.LocalServer Local = new Net.LocalServer();
         public string Status;
 
@@ -50,7 +53,8 @@ namespace MscMp.Client.Ui
                 GUI.enabled = true;
                 if (GUILayout.Button("Открыть Porthole в Steam"))
                     Application.OpenURL("steam://rungameid/4963920");
-                GUILayout.Label("Друг вводит код в Porthole и принимает TCP 7777 и UDP 7778.");
+                GUILayout.Label("Лобби создаётся автоматически, окно Porthole не нужно.");
+                GUILayout.Label("Друг в Steam вводит код и принимает TCP 17877 / UDP 17878.");
                 if (Local.Active)
                 {
                     GUI.enabled = !Local.Stopping;
@@ -68,10 +72,28 @@ namespace MscMp.Client.Ui
                     GuestUdp = GUILayout.TextField(GuestUdp, 5);
                     GUILayout.EndHorizontal();
                 }
-                if (GUILayout.Button(Local.Active ? "Подключиться к своему серверу" : "Подключиться к другу"))
-                    ConnectOnNextFrame = true;
+                if (Connected)
+                {
+                    GUI.enabled = true;
+                    if (GUILayout.Button("Отключиться")) DisconnectOnNextFrame = true;
+                }
+                else
+                {
+                    GUI.enabled = !Connecting && !Local.Starting && !Local.Stopping;
+                    if (GUILayout.Button(Local.Active ? "Подключиться к своему серверу" : "Подключиться к другу"))
+                        ConnectOnNextFrame = true;
+                }
             }
-            else if (GUILayout.Button("Подключиться")) ConnectOnNextFrame = true;
+            else if (Connected)
+            {
+                GUI.enabled = true;
+                if (GUILayout.Button("Отключиться")) DisconnectOnNextFrame = true;
+            }
+            else
+            {
+                GUI.enabled = !Connecting;
+                if (GUILayout.Button(Connecting ? "Подключение…" : "Подключиться")) ConnectOnNextFrame = true;
+            }
             GUI.enabled = true;
             GUILayout.Label(Status ?? "");
 

@@ -16,17 +16,45 @@ namespace MscMp.Client.Net
     /// </summary>
     public sealed class MpConnection
     {
+        // Unity and MSCLoader callbacks must run on the game thread.
+        private readonly Queue<Action> _events = new Queue<Action>();
+
+        private void Post(Action action)
+        {
+            lock (_events) _events.Enqueue(action);
+        }
+
+        public void Pump()
+        {
+            PumpTcp();
+            for (int i = 0; i < 256; i++)
+            {
+                Action action;
+                lock (_events)
+                {
+                    if (_events.Count == 0) return;
+                    action = _events.Dequeue();
+                }
+                action();
+            }
+        }
+
         private TcpClient _tcp;
         private NetworkStream _stream;
         private UdpClient _udp;
-        private Thread _tcpThread;
+        private readonly byte[] _header = new byte[4];
+        private byte[] _incoming;
+        private int _offset;
+        private DateTime _welcomeDeadline;
         private Thread _udpThread;
         private volatile bool _running;
+        public volatile string HandshakeStatus;
 
         private uint _token;
         private int _playerId = -1;
 
         public bool IsConnected { get; private set; }
+        public bool IsConnecting { get { return _running && !IsConnected; } }
         public int PlayerId { get { return _playerId; } }
         public int Slot { get; private set; }
         public float ServerClock { get; private set; }
@@ -49,13 +77,15 @@ namespace MscMp.Client.Net
             _tcp = new TcpClient { NoDelay = true };
             _tcp.Connect(host, tcpPort);
             _stream = _tcp.GetStream();
+            HandshakeStatus = "TCP подключён. Ожидаю ответ сервера…";
             _udp = new UdpClient(0);
             _udp.Connect(((IPEndPoint)_tcp.Client.RemoteEndPoint).Address, udpPort);
             _running = true;
 
-            _tcpThread = new Thread(TcpLoop) { IsBackground = true, Name = "mscmp-tcp" };
+            _incoming = _header;
+            _offset = 0;
+            _welcomeDeadline = DateTime.UtcNow.AddSeconds(30);
             _udpThread = new Thread(UdpLoop) { IsBackground = true, Name = "mscmp-udp" };
-            _tcpThread.Start();
             _udpThread.Start();
 
             SendTcp(MsgType.Hello, w =>
@@ -74,32 +104,53 @@ namespace MscMp.Client.Net
             try { _udp?.Close(); } catch { }
             _tcp = null; _udp = null; _stream = null;
             _playerId = -1;
+            _token = 0;
+            HandshakeStatus = null;
+            _incoming = _header;
+            _offset = 0;
+            lock (_events) _events.Clear();
         }
 
-        private void TcpLoop()
+        private void PumpTcp()
         {
+            if (!_running) return;
             try
             {
-                var lenBuf = new byte[4];
-                while (_running)
+                for (int i = 0; i < 64; i++)
                 {
-                    ReadExact(lenBuf, 4);
-                    int len = BitConverter.ToInt32(lenBuf, 0);
-                    if (len <= 0 || len > 64 * 1024 * 1024) throw new InvalidDataException("bad len " + len);
-                    var buf = new byte[len];
-                    ReadExact(buf, len);
-                    HandleTcpPacket(buf);
+                    int available = _tcp.Available;
+                    if (available == 0)
+                    {
+                        if (_tcp.Client.Poll(0, SelectMode.SelectRead))
+                            throw new IOException("TCP connection closed");
+                        if (!IsConnected && DateTime.UtcNow > _welcomeDeadline)
+                            throw new IOException("Welcome timeout (30 s)");
+                        break;
+                    }
+                    int count = _stream.Read(_incoming, _offset, Math.Min(_incoming.Length - _offset, available));
+                    if (count == 0) throw new IOException("TCP connection closed");
+                    _offset += count;
+                    if (_offset < _incoming.Length) continue;
+                    _offset = 0;
+                    if (_incoming == _header)
+                    {
+                        int length = BitConverter.ToInt32(_header, 0);
+                        if (length < 1 || length > 64 * 1024 * 1024) throw new IOException("bad length");
+                        _incoming = new byte[length];
+                    }
+                    else
+                    {
+                        byte[] packet = _incoming;
+                        _incoming = _header;
+                        HandleTcpPacket(packet);
+                        if (!_running) break;
+                    }
                 }
             }
-            catch (Exception e)
+            catch (Exception error)
             {
-                if (_running && OnDisconnected != null)
-                    OnDisconnected(e.Message);
-            }
-            finally
-            {
-                IsConnected = false;
-                if (OnDisconnected != null) OnDisconnected("отключено");
+                Disconnect();
+                if (OnDisconnected != null) OnDisconnected(error.Message);
             }
         }
 
@@ -112,6 +163,7 @@ namespace MscMp.Client.Net
                 switch (type)
                 {
                     case MsgType.Welcome:
+                        HandshakeStatus = null;
                         _playerId = r.ReadInt32();
                         Slot = r.ReadInt32();
                         _token = r.ReadUInt32();
@@ -127,7 +179,7 @@ namespace MscMp.Client.Net
                         return;
                     case MsgType.Kick:
                         string reason = r.ReadString();
-                        _running = false;
+                        Disconnect();
                         if (OnDisconnected != null) OnDisconnected("кикнут: " + reason);
                         return;
                     case MsgType.Clock:
@@ -148,23 +200,13 @@ namespace MscMp.Client.Net
                     byte[] data = _udp.Receive(ref ep);
                     if (data.Length < 6) continue;
                     var type = (MsgType)data[4];
-                    using (var r = new PacketReader(data, 5, data.Length - 5))
+                    Post(() =>
                     {
-                        if (OnMessage != null) OnMessage(type, r);
-                    }
+                        using (var r = new PacketReader(data, 5, data.Length - 5))
+                            if (OnMessage != null) OnMessage(type, r);
+                    });
                 }
                 catch { break; }
-            }
-        }
-
-        private void ReadExact(byte[] buf, int count)
-        {
-            int got = 0;
-            while (got < count)
-            {
-                int n = _stream.Read(buf, got, count - got);
-                if (n <= 0) throw new IOException("closed");
-                got += n;
             }
         }
 
@@ -183,7 +225,10 @@ namespace MscMp.Client.Net
                     lock (_stream) { _stream.Write(frame, 0, frame.Length); _stream.Flush(); }
                 }
             }
-            catch { }
+            catch
+            {
+                if (type == MsgType.Hello) { Disconnect(); throw; }
+            }
         }
 
         public void SendUdp(MsgType type, Action<PacketWriter> fill)

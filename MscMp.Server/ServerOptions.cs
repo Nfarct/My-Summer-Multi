@@ -32,7 +32,7 @@ namespace MscMp.Server
                     case "--world": o.WorldName = Next(); break;
                     case "--max-players": o.MaxPlayers = int.Parse(Next()); break;
                     case "--help":
-                        Console.WriteLine("MscMp.Server --tcp-port 7777 --udp-port 7778 --password secret --data data --world world");
+                        Console.WriteLine("MscMp.Server --tcp-port 17877 --udp-port 17878 --password secret --data data --world world");
                         Environment.Exit(0);
                         break;
                 }

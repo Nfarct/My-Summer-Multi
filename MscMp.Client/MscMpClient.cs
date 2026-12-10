@@ -167,7 +167,14 @@ namespace MscMp.Client
         private void Tick()
         {
             if (_conn == null) return;
+            _conn.Pump();
 
+            if (_menu.DisconnectOnNextFrame)
+            {
+                _menu.DisconnectOnNextFrame = false;
+                _conn.Disconnect();
+                _status = "не подключено";
+            }
             if (_menu.StopHost)
             {
                 _menu.StopHost = false;
@@ -325,6 +332,11 @@ namespace MscMp.Client
 
         private void DoConnect()
         {
+            if (_conn.IsConnected || _conn.IsConnecting)
+            {
+                _status = _conn.IsConnected ? "уже подключено" : "подключение уже выполняется...";
+                return;
+            }
             try
             {
                 bool local = _menu.PortholeMode;
@@ -534,7 +546,10 @@ namespace MscMp.Client
         {
             if (_menu.Visible)
             {
-                _menu.Status = _status;
+                _menu.Connected = _conn.IsConnected;
+                _menu.Connecting = _conn.IsConnecting;
+                _menu.Status = _status == "подключаюсь..." && _conn != null
+                    ? (_conn.HandshakeStatus ?? _status) : _status;
                 GUILayout.Window(424242, new Rect(20, 20, 370, 0), _menu.DrawWindow, "My Summer Multi");
             }
 
@@ -576,6 +591,7 @@ namespace MscMp.Client
             try
             {
                 if (!File.Exists(ConfigPath)) return;
+                int configVersion = 0;
                 foreach (var line in File.ReadAllLines(ConfigPath))
                 {
                     int eq = line.IndexOf('=');
@@ -588,7 +604,13 @@ namespace MscMp.Client
                         case "tcp": _menu.TcpPort = v; break;
                         case "udp": _menu.UdpPort = v; break;
                         case "name": _menu.PlayerName = v; break;
+                        case "config": int.TryParse(v, out configVersion); break;
                     }
+                }
+                if (configVersion < 2)
+                {
+                    if (_menu.TcpPort == "7777") _menu.TcpPort = Protocol.DefaultTcpPort.ToString();
+                    if (_menu.UdpPort == "7778") _menu.UdpPort = Protocol.DefaultUdpPort.ToString();
                 }
             }
             catch { }
@@ -600,6 +622,7 @@ namespace MscMp.Client
             {
                 File.WriteAllLines(ConfigPath, new[]
                 {
+                    "config=2",
                     "host=" + _menu.Host,
                     "tcp=" + _menu.TcpPort,
                     "udp=" + _menu.UdpPort,

@@ -66,8 +66,8 @@ namespace MscMp.Shared
         /// <summary>Сетевой идентификатор второй сатсумы (первая — 0).</summary>
         public const int Satsuma2VehicleId = 1;
 
-        public const int DefaultTcpPort = 7777;
-        public const int DefaultUdpPort = 7778;
+        public const int DefaultTcpPort = 17877;
+        public const int DefaultUdpPort = 17878;
 
         /// <summary>Размер чанка при передаче сейва по TCP.</summary>
         public const int SaveChunkSize = 64 * 1024;
