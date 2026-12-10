@@ -32,7 +32,8 @@ namespace MscMp.Client.Net
             {
                 UseShellExecute = false, CreateNoWindow = true,
                 RedirectStandardInput = true, RedirectStandardOutput = true,
-                WorkingDirectory = data
+                WorkingDirectory = data,
+                StandardOutputEncoding = new System.Text.UTF8Encoding(false)
             };
             start.EnvironmentVariables["MSCMP_DATA"] = data;
             start.EnvironmentVariables["MSCMP_WORLD"] = "world";

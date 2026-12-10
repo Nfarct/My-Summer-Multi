@@ -58,6 +58,10 @@ namespace MscMp.Client
         private bool _pendingSaveRequest;
         private bool _saveApplied;
         private bool _reloadForSave;
+        private bool _worldSetupDone;
+        /// <summary>Скачанный мир, полученный в игре: пишем на диск только в главном меню,
+        /// иначе сохранение игры при выходе в меню затирает его старым состоянием.</summary>
+        private System.Collections.Generic.List<SaveIo.SaveFile> _deferredSave;
         private bool CanUploadSave => _gameLoaded && _conn.IsConnected && _conn.IsClockAuthority && !_pendingSaveRequest && !_reloadForSave;
         private string _status = "не подключено";
         private float _stateTimer;
@@ -79,8 +83,19 @@ namespace MscMp.Client
         private void MenuLoad()
         {
             _gameLoaded = false;
+            _worldSetupDone = false;
+            // Статические флаги клонов — сброс, иначе после «выйти и зайти заново» (шаг 5 README)
+            // второй сатсумы и двойных запчастей уже не будет.
+            PartsDoubler.Reset();
+            SecondSatsuma.Reset();
             LoadConfig();
             InitComponents();
+            // Вышли из игры в меню за рулём — отпускаем технику, иначе у остальных она застынет.
+            if (_conn.IsConnected && _lastDrivenVehicle >= 0)
+                _vehicles.NotifyExit(_lastDrivenVehicle);
+            _lastDrivenVehicle = -1;
+            _passenger.Exit();
+            ApplyDeferredSave();
             LogLine("Мод загружен (меню). Настройте сервер и подключитесь. F4 — окно.");
         }
 
@@ -94,19 +109,58 @@ namespace MscMp.Client
             LogLine("Доступ к игре: " + GameAccess.ProbeReport());
 
             VehicleRegistry.Scan();
-            if (_conn.HasFeature(0))
-            {
-                if (SecondSatsuma.EnsureCreated())
-                    LogLine("Вторая сатсума создана.");
-            }
-            if (_conn.HasFeature(1))
-                PartsDoubler.Run();
-
-            _items.RegisterDoubledParts();
+            _items.Clear();
+            _npcs.Reset();
+            _remotes.OnSceneReload();
+            _vehicles.Reset();
+            _lastDrivenVehicle = -1;
+            EnsureWorldSetup();
 
             DevAudit.Run(); // глубокий дамп игровых объектов в Mods\MscMpAudit.txt
 
             LogLine("Техника найдена: " + VehicleRegistryReport());
+        }
+
+        /// <summary>
+        /// Вторая сатсума и двойные запчасти зависят от флагов из Welcome. Раньше они
+        /// проверялись только при загрузке сцены, и при подключении уже в игре не создавались.
+        /// Вызывается и из GameLoad, и из Welcome — срабатывает, когда есть и сцена, и флаги.
+        /// </summary>
+        private void EnsureWorldSetup()
+        {
+            if (_worldSetupDone || !_gameLoaded || !_conn.IsConnected) return;
+            _worldSetupDone = true;
+            try
+            {
+                if (_conn.HasFeature(0) && SecondSatsuma.EnsureCreated())
+                    LogLine("Вторая сатсума создана.");
+                if (_conn.HasFeature(1))
+                    PartsDoubler.Run();
+                _items.RegisterDoubledParts();
+            }
+            catch (Exception e)
+            {
+                LogLine("Ошибка подготовки мира: " + e);
+            }
+        }
+
+        private void ApplyDeferredSave()
+        {
+            if (_deferredSave == null) return;
+            var files = _deferredSave;
+            _deferredSave = null;
+            try
+            {
+                SaveIo.WriteAll(files);
+                _saveApplied = true;
+                _status = "сейв мира применён — нажмите Continue";
+                LogLine("Сейв мира записан (" + files.Count + " файлов). Резервная копия своего сейва: " + SaveIo.BackupRoot);
+            }
+            catch (Exception e)
+            {
+                _status = "не удалось записать сейв мира: " + e.Message;
+                LogLine(_status);
+            }
         }
 
         private void NewGameStarted()
@@ -129,6 +183,7 @@ namespace MscMp.Client
         {
             if (_conn != null) return;
             _conn = new MpConnection();
+            _conn.Log = LogLine;
             _conn.OnMessage += HandleMessage;
             _conn.OnDisconnected += ResetSession;
 
@@ -171,7 +226,6 @@ namespace MscMp.Client
             _chat.CloseInput();
             _saveTransfer.Reset();
             _pendingSaveRequest = false;
-            _reloadForSave = false;
             _lastDrivenVehicle = -1;
             _status = reason;
             LogLine(reason);
@@ -283,8 +337,9 @@ namespace MscMp.Client
             }
 
             // Статус HUD
-            _status = string.Format("{0} | id={1} slot={2} | часы: {3} | кошелёк: {4:0} mk | игроков онлайн: {5}",
+            _status = string.Format("{0}{1} | id={2} slot={3} | часы: {4} | кошелёк: {5:0} mk | игроков онлайн: {6}",
                 _conn.IsConnected ? "онлайн" : "оффлайн",
+                _reloadForSave ? " | СЕЙВ МИРА ПОЛУЧЕН: выйдите в меню → Continue" : "",
                 _conn.PlayerId,
                 _conn.Slot,
                 FormatClock(_conn.ServerClock),
@@ -392,6 +447,7 @@ namespace MscMp.Client
                     _saveApplied = false;
                     _pendingSaveRequest = true;
                     _conn.SendTcp(MsgType.SaveRequest, w => { });
+                    EnsureWorldSetup();
                     break;
 
                 case MsgType.PlayerJoined:
@@ -409,8 +465,9 @@ namespace MscMp.Client
                     int id = r.ReadInt32();
                     if (r.Remaining >= 8)
                         _conn.SetAuthorities(r.ReadInt32(), r.ReadInt32());
+                    string leftName = _remotes.GetName(id) ?? ("игрок " + id);
                     _remotes.RemovePlayer(id);
-                    _chat.AddMessage("*", "игрок " + id + " отключился");
+                    _chat.AddMessage("*", leftName + " отключился");
                     break;
                 }
 
@@ -444,7 +501,7 @@ namespace MscMp.Client
                 {
                     int id = r.ReadInt32();
                     string text = r.ReadString();
-                    _chat.AddMessage(id == _conn.PlayerId ? _menu.PlayerName : "игрок " + id, text);
+                    _chat.AddMessage(id == _conn.PlayerId ? _menu.PlayerName : (_remotes.GetName(id) ?? "игрок " + id), text);
                     break;
                 }
 
@@ -526,6 +583,15 @@ namespace MscMp.Client
                     break;
                 }
 
+                case MsgType.ItemHeld:
+                {
+                    string key = r.ReadString();
+                    int holder = r.ReadInt32();
+                    if (holder < 0) _items.HandleRemoteRelease(key);
+                    else if (holder != _conn.PlayerId) _items.HandleRemoteClaim(key, holder);
+                    break;
+                }
+
                 case MsgType.ItemRelease:
                 {
                     string key = r.ReadString();
@@ -553,13 +619,21 @@ namespace MscMp.Client
                 case MsgType.SaveEnd:
                     _saveTransfer.HandleSaveEnd(r);
                     _pendingSaveRequest = !_saveTransfer.IsComplete;
-                    if (_saveTransfer.IsComplete && _saveTransfer.ReceivedFiles != null)
+                    if (_saveTransfer.IsComplete && _saveTransfer.ReceivedFiles != null
+                        && _saveTransfer.ReceivedFiles.Count > 0)
                     {
-                        SaveIo.WriteAll(_saveTransfer.ReceivedFiles);
-                        _saveApplied = true;
-                        _reloadForSave = _gameLoaded && _saveTransfer.ReceivedFiles.Count > 0;
-                        _status = "сейв мира применён";
-                        LogLine("Сейв мира применён (" + _saveTransfer.ReceivedFiles.Count + " файлов).");
+                        _deferredSave = _saveTransfer.ReceivedFiles;
+                        if (_gameLoaded)
+                        {
+                            // В игре файлы не трогаем: запишем в главном меню (MenuLoad).
+                            _reloadForSave = true;
+                            _status = "получен сейв мира — выйдите в меню и нажмите Continue";
+                            LogLine(_status);
+                        }
+                        else
+                        {
+                            ApplyDeferredSave();
+                        }
                     }
                     break;
 

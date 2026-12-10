@@ -16,11 +16,18 @@ namespace MscMp.Client.Game
 
         public static int DuplicatedCount { get; private set; }
 
+        /// <summary>
+        /// Клоны с сетевыми ключами. Ключ = имя + порядковый номер в обходе CARPARTS:
+        /// имена запчастей не уникальны, а обход иерархии одинаков на всех клиентах.
+        /// </summary>
+        public static readonly List<KeyValuePair<string, GameObject>> Clones = new List<KeyValuePair<string, GameObject>>();
+
         public static void Run()
         {
             if (_done) return;
             _done = true;
             DuplicatedCount = 0;
+            Clones.Clear();
 
             var partsRoot = GameObject.Find("CARPARTS");
             if (partsRoot == null)
@@ -35,8 +42,8 @@ namespace MscMp.Client.Game
             var toDup = new List<GameObject>();
             CollectParts(partsRoot.transform, 0, toDup);
 
-            foreach (var go in toDup)
-                Duplicate(go);
+            for (int i = 0; i < toDup.Count; i++)
+                Duplicate(toDup[i], i);
 
             MscMpClient.LogLine("Удвоено запчастей: " + DuplicatedCount + " (из " + toDup.Count + ")");
         }
@@ -52,11 +59,12 @@ namespace MscMp.Client.Game
                 CollectParts(child, depth + 1, result);
         }
 
-        private static void Duplicate(GameObject original)
+        private static void Duplicate(GameObject original, int index)
         {
             var clone = UnityEngine.Object.Instantiate(original);
             clone.name = original.name + "_MP2";
-            Vector3 offset = new Vector3(1.2f, 0f, UnityEngine.Random.Range(-0.5f, 0.5f));
+            // Смещение детерминированное: со случайным клоны лежали у игроков в разных местах.
+            Vector3 offset = new Vector3(1.2f, 0f, ((index % 5) - 2) * 0.25f);
             clone.transform.position = original.transform.position + offset;
 
             var rb = clone.GetComponent<Rigidbody>();
@@ -67,9 +75,10 @@ namespace MscMp.Client.Game
                 rb.angularVelocity = Vector3.zero;
             }
 
+            Clones.Add(new KeyValuePair<string, GameObject>(clone.name + "#" + index, clone));
             DuplicatedCount++;
         }
 
-        public static void Reset() { _done = false; }
+        public static void Reset() { _done = false; Clones.Clear(); }
     }
 }

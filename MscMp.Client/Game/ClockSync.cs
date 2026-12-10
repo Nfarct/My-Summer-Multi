@@ -14,6 +14,7 @@ namespace MscMp.Client.Game
     {
         private readonly MpConnection _conn;
         private float _sendTimer;
+        private int _appliedVersion = -1;
 
         public bool IsAuthority { get { return _conn.IsClockAuthority; } }
 
@@ -39,10 +40,15 @@ namespace MscMp.Client.Game
                     _conn.SendTcp(MsgType.Clock, w => w.WriteSingle(gameMinutes));
                 }
             }
-            else
+            else if (haveClock && _appliedVersion != _conn.ClockVersion)
             {
-                // Следуем за сервером
-                if (haveClock && Math.Abs(gameMinutes - _conn.ServerClock) > 1f)
+                // Следуем за сервером только в момент прихода пакета: между пакетами (5 с)
+                // наши часы идут сами, а сравнение со «старым» ServerClock откатывало бы время
+                // назад каждый кадр. Разница — по модулю суток (23:59 vs 00:00 — это 1 минута).
+                _appliedVersion = _conn.ClockVersion;
+                float diff = Math.Abs(gameMinutes - _conn.ServerClock) % 1440f;
+                if (diff > 720f) diff = 1440f - diff;
+                if (diff > 2f)
                     GameAccess.SetClock(_conn.ServerClock);
             }
         }

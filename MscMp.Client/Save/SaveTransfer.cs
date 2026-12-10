@@ -104,10 +104,30 @@ namespace MscMp.Client.Save
 
         // ---------- отправка ----------
 
-        /// <summary>Залить локальный сейв на сервер.</summary>
+        private volatile bool _uploading;
+
+        /// <summary>
+        /// Залить локальный сейв на сервер. Файлы читаются сразу, а отправка (несколько МБ)
+        /// идёт в фоновом потоке — иначе игра замирала на время передачи каждые 120 с.
+        /// SendTcp потокобезопасен: кадры не перемешиваются.
+        /// </summary>
         public void Upload(MpConnection conn)
         {
+            if (_uploading) return;
             var files = SaveIo.ReadAll();
+            if (files.Count == 0) return;
+            _uploading = true;
+            var thread = new System.Threading.Thread(() =>
+            {
+                try { SendFiles(conn, files); }
+                catch { }
+                finally { _uploading = false; }
+            }) { IsBackground = true, Name = "mscmp-save-upload" };
+            thread.Start();
+        }
+
+        private static void SendFiles(MpConnection conn, List<SaveIo.SaveFile> files)
+        {
             int total = files.Count;
             for (int i = 0; i < total; i++)
             {

@@ -51,8 +51,8 @@ namespace MscMp.Client.Game
         private void Scan()
         {
             if (_scanned) return;
+            if (GameAccess.Player == null) return; // повторим, когда сцена загрузится
             _scanned = true;
-            if (GameAccess.Player == null) return;
             foreach (var name in NpcNames)
             {
                 var go = GameObject.Find(name);
@@ -72,13 +72,19 @@ namespace MscMp.Client.Game
                 if (_sendTimer > 0f) return;
                 _sendTimer = 0.1f;
 
+                // count должен совпадать с числом записей: раньше уничтоженные NPC пропускались,
+                // но учитывались в count, и приёмник читал за концом пакета.
+                int alive = 0;
+                foreach (var npc in _npcs) if (npc != null) alive++;
+                if (alive == 0) return;
                 _conn.SendTcp(MsgType.NpcBatch, w =>
                 {
-                    w.WriteByte((byte)_npcs.Count);
-                    foreach (var npc in _npcs)
+                    w.WriteByte((byte)alive);
+                    for (int i = 0; i < _npcs.Count; i++)
                     {
+                        var npc = _npcs[i];
                         if (npc == null) continue;
-                        w.WriteByte((byte)_npcs.IndexOf(npc));
+                        w.WriteByte((byte)i);
                         w.WriteSingle(npc.position.x).WriteSingle(npc.position.y).WriteSingle(npc.position.z);
                         w.WriteSingle(npc.rotation.x).WriteSingle(npc.rotation.y).WriteSingle(npc.rotation.z).WriteSingle(npc.rotation.w);
                         w.WriteSingle(0f); // reserved: скорость/состояние FSM
@@ -103,7 +109,7 @@ namespace MscMp.Client.Game
         public void HandleBatch(PacketReader r)
         {
             byte count = r.ReadByte();
-            for (int i = 0; i < count && r.Remaining > 0; i++)
+            for (int i = 0; i < count && r.Remaining >= 33; i++)
             {
                 byte id = r.ReadByte();
                 var s = new NpcSnapshot

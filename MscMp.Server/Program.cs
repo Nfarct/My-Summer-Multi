@@ -7,6 +7,8 @@ namespace MscMp.Server
     {
         public static int Main(string[] args)
         {
+            // Мод читает stdout через pipe: без UTF-8 кириллица в server.log и окне F4 превращается в кракозябры.
+            Console.OutputEncoding = new System.Text.UTF8Encoding(false);
             var options = ServerOptions.FromArgs(args);
 
             var server = new GameServer(options);

@@ -29,6 +29,31 @@ namespace MscMp.Server
             Directory.CreateDirectory(_dir);
         }
 
+        /// <summary>
+        /// Имя игрока, чей сейв является миром (первый заливший). Сейв от другого
+        /// игрока принимается, только если он на сервере один — иначе передача
+        /// authority после выхода хоста затирала бы мир чужой (неполной) копией.
+        /// </summary>
+        public string HostName
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    try { return File.Exists(_dir + ".host") ? File.ReadAllText(_dir + ".host").Trim() : null; }
+                    catch { return null; }
+                }
+            }
+            set
+            {
+                lock (_gate)
+                {
+                    try { File.WriteAllText(_dir + ".host", value ?? string.Empty); }
+                    catch (Exception e) { Log.Warn("Не удалось записать хоста мира: " + e.Message); }
+                }
+            }
+        }
+
         public bool HasSave()
         {
             lock (_gate)
@@ -44,11 +69,12 @@ namespace MscMp.Server
                 {
                     try
                     {
+                        byte[] data = File.ReadAllBytes(path);
                         result.Add(new SaveFile
                         {
                             Name = Path.GetFileName(path),
-                            Data = File.ReadAllBytes(path),
-                            Sha256 = SHA256.HashData(File.ReadAllBytes(path)),
+                            Data = data,
+                            Sha256 = SHA256.HashData(data),
                         });
                     }
                     catch (Exception e)

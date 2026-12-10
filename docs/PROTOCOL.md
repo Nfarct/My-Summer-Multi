@@ -1,4 +1,4 @@
-# Протокол (v1)
+# Протокол (v2)
 
 Все пакеты: little-endian. Строки — UTF-8 с префиксом int32 длины.
 Типы — в `MscMp.Shared/Protocol/Protocol.cs` (`MsgType`), сериализация — в `PacketIO.cs`.
@@ -14,7 +14,7 @@ UDP сервер→клиент: `[uint32 0][byte msgType][int32 ownerId][payloa
 | Направление | Тип | Payload |
 |---|---|---|
 | C→S | Hello | string protocolVersion, string name, string password |
-| S→C | Welcome | int32 playerId, int32 slot, uint32 udpToken, float clockMinutes, int32 clockAuthorityId, int32 npcAuthorityId, float wallet, byte featureFlags (bit0 = 2 сатсумы, bit1 = двойные запчасти) |
+| S→C | Welcome | int32 playerId, int32 slot, uint32 udpToken, float clockMinutes, int32 clockAuthorityId, int32 npcAuthorityId, float wallet, byte featureFlags (bit0 = 2 сатсумы, bit1 = двойные запчасти, bit2 = кошелёк восстановлен из профиля) |
 | S→C | Kick | string reason |
 | обе | Ping/Pong | int64 timestamp |
 
@@ -54,7 +54,8 @@ UDP сервер→клиент: `[uint32 0][byte msgType][int32 ownerId][payloa
 | S→C | ItemClaim | string key, bool ok |
 | C→S | ItemRelease | string key, 3×float pos, 4×float rot |
 | S→C | ItemRelease | string key (+ 28 байт pos/rot, если есть) |
-| C→S | ItemTransform | string key, 3×float pos, 4×float rot |
+| C→S | ItemTransform | string key, 3×float pos, 4×float rot (только держатель; отправителю эхо не шлётся) |
+| S→C | ItemHeld | string key, int32 playerId (-1 = освобождён) |
 | обе | NpcBatch | byte count, затем на NPC: byte id, 3×float pos, 4×float rot, float speed |
 
 ## Сейв
@@ -72,7 +73,7 @@ UDP сервер→клиент: `[uint32 0][byte msgType][int32 ownerId][payloa
 
 | Тип | Payload |
 |---|---|
-| UdpBind | uint32 token |
+| UdpBind | uint32 token (клиент повторяет каждые 2 с) |
 | UdpPlayerState | 3×float pos, 4×float rot, float speed, byte flags, byte animId, uint16 seq |
 | UdpVehicleState | byte vehicleId, 3×float pos, 4×float rot, 3×float vel, 3×float angVel, byte flags, float fuel, uint16 seq |
 | UdpItemState | string key, 3×float pos, 4×float rot |

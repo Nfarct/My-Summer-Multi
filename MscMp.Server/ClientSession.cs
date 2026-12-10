@@ -12,18 +12,22 @@ namespace MscMp.Server
         private readonly GameServer _server;
         private readonly TcpClient _tcp;
         private readonly NetworkStream _stream;
+        private readonly object _sendGate = new object();
         private Thread _readThread;
         private int _playerId = -1;
+        private int _closed;
 
-        public bool IsAlive { get; private set; }
+        public bool IsAlive { get { return Volatile.Read(ref _closed) == 0; } }
+        public bool HasPlayer { get { return _playerId >= 0; } }
 
         public ClientSession(GameServer server, TcpClient tcp)
         {
             _server = server;
             _tcp = tcp;
             _tcp.NoDelay = true;
+            // Зависший клиент (загрузка сцены, фриз) не должен блокировать рассылку всем остальным.
+            _tcp.SendTimeout = 5000;
             _stream = tcp.GetStream();
-            IsAlive = true;
         }
 
         public void Start()
@@ -46,7 +50,15 @@ namespace MscMp.Server
 
                     var buf = new byte[len];
                     ReadExact(buf, len);
-                    _server.DispatchTcp(this, buf);
+                    try
+                    {
+                        _server.DispatchTcp(this, buf);
+                    }
+                    catch (EndOfStreamException)
+                    {
+                        // Короткий/битый пакет — пропускаем его, соединение не рвём.
+                        Log.Warn(string.Format("Игрок {0}: усечённый пакет типа {1}", _playerId, buf[0]));
+                    }
                 }
             }
             catch (Exception e)
@@ -78,8 +90,8 @@ namespace MscMp.Server
 
         public void Close()
         {
-            if (!IsAlive) return;
-            IsAlive = false;
+            // Атомарно: Close может прийти одновременно из потока чтения и из Send.
+            if (Interlocked.Exchange(ref _closed, 1) != 0) return;
             try { _tcp.Close(); } catch { }
             if (_playerId >= 0)
                 _server.OnPlayerDisconnected(_playerId);
@@ -90,20 +102,22 @@ namespace MscMp.Server
         /// <summary>Отправить надёжный пакет. Потокобезопасно.</summary>
         public void Send(byte msgType, byte[] payload)
         {
-            var body = new byte[payload.Length + 1];
-            body[0] = msgType;
-            Buffer.BlockCopy(payload, 0, body, 1, payload.Length);
+            if (!IsAlive) return;
+            var frame = new byte[payload.Length + 5];
+            Buffer.BlockCopy(BitConverter.GetBytes(payload.Length + 1), 0, frame, 0, 4);
+            frame[4] = msgType;
+            Buffer.BlockCopy(payload, 0, frame, 5, payload.Length);
 
-            var frame = new byte[body.Length + 4];
-            Buffer.BlockCopy(BitConverter.GetBytes(body.Length), 0, frame, 0, 4);
-            Buffer.BlockCopy(body, 0, frame, 4, body.Length);
-
-            lock (_stream)
+            bool failed = false;
+            lock (_sendGate)
             {
                 if (!IsAlive) return;
                 try { _stream.Write(frame, 0, frame.Length); _stream.Flush(); }
-                catch { Close(); }
+                catch { failed = true; }
             }
+            // Close() вызывает рассылку другим сессиям — только вне своей блокировки,
+            // иначе две одновременно отвалившиеся сессии ждут друг друга (deadlock).
+            if (failed) Close();
         }
     }
 }
