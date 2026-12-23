@@ -127,6 +127,8 @@ namespace MscMp.Client.Net
 
                 var udp = new UdpClient(0);
                 _udp = udp;
+                // Mono ждёт заблокированный Receive при выходе из игры с открытым соединением.
+                udp.Client.ReceiveTimeout = 500;
                 DisableUdpConnReset(udp);
                 udp.Connect(((IPEndPoint)_tcp.Client.RemoteEndPoint).Address, _udpPort);
                 _udpThread = new Thread(() => UdpLoop(udp)) { IsBackground = true, Name = "mscmp-udp" };

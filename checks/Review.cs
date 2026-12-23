@@ -36,6 +36,112 @@ class Review
         } while (sw.ElapsedMilliseconds < 3500);
         throw new TimeoutException("Ожидание события на loopback");
     }
+    static void CheckAvatar()
+    {
+        var humans = new GameObject("HUMANS");
+        var walkers = new GameObject("Walkers");
+        var npc = new GameObject("Walker");
+        var model = new GameObject("Char");
+        GameObject.scene.Add("HUMANS", humans);
+        humans.transform.Children["Randomizer/Walkers"] = walkers.transform;
+        walkers.transform.Children["Walker"] = npc.transform;
+        npc.transform.Children["Pivot/Char"] = model.transform;
+        model.transform.Children["bodymesh"] = new GameObject("bodymesh").transform;
+        var players = new RemotePlayerManager();
+        UnityEngine.Object.LastSource = null;
+        players.AddPlayer(10, "Other");
+        players.Update(0.1f);
+        Check(UnityEngine.Object.LastSource == null, "Аватар ждёт первого пакета с координатами");
+        var state = PlayerNetState.Create();
+        state.Position = new NetVector3(3, 0, 7);
+        players.HandleState(10, state);
+        players.Update(0.1f);
+        Check(UnityEngine.Object.LastSource == model, "Аватар использует тело пешехода без инструментов PLAYER");
+        var root = UnityEngine.Object.LastClone.transform.parent.gameObject;
+        Check(root.activeSelf && root.transform.position.x == 3 && root.transform.position.z == 7,
+            "Аватар активен в полученной позиции");
+        players.NotifyEnterVehicle(10, Boat);
+        players.Update(0.1f);
+        Check(!root.activeSelf, "Водитель скрыт в транспорте");
+        players.NotifyExitVehicle(10, Boat);
+        players.Update(0.1f);
+        Check(root.activeSelf, "После выхода из транспорта игрок снова виден");
+        players.RemovePlayer(10);
+        Check(!root.activeSelf && players.Count == 0, "После выхода с сервера аватар исчезает");
+        GameObject.scene.Remove("HUMANS");
+    }
+
+    static void CheckItems(MpConnection a, MpConnection b, ItemSync receiver, WorldState world)
+    {
+        const string key = "items/spanner set(itemx)#0";
+        var sender = new ItemSync(a);
+        var local = new GameObject("spanner set(itemx)") { Body = new Rigidbody() };
+        var remote = new GameObject(local.name) { Body = new Rigidbody() };
+        var items = new GameObject("ITEMS");
+        items.transform.Children.Add(local.name, local.transform);
+        GameObject.scene.Add("ITEMS", items);
+        sender.RegisterScene();
+        GameObject.scene.Remove("ITEMS");
+        receiver.Register(remote, key);
+        bool granted = false;
+        ServerMessageHandler ack = (t, r) =>
+        {
+            if (t != MsgType.ItemClaim) return;
+            var id = r.ReadString();
+            granted = r.ReadBool();
+            sender.HandleClaim(id, granted, a.PlayerId);
+        };
+        a.OnMessage += ack;
+        PlayerEquipment.Held = local;
+        local.transform.position = new Vector3(7, 2, 1);
+        sender.Update(0.1f);
+        Await(() => granted && world.IsItemHolder(key, a.PlayerId), a, b);
+        Check(!world.TryClaimItem(key, b.PlayerId), "Одновременно держать ящик может один игрок");
+        void SendUntil(float x)
+        {
+            var next = Stopwatch.StartNew();
+            sender.Update(0.1f);
+            Await(() => {
+                if (next.ElapsedMilliseconds > 80) { sender.Update(0.1f); next.Restart(); }
+                return remote.Body.position.x == x;
+            }, a, b);
+        }
+        SendUntil(7);
+        Check(remote.Body.isKinematic, "Второй клиент получает ящик в руке без переподчинения PLAYER");
+        PlayerEquipment.Held = null;
+        local.Body.velocity = new Vector3(4, 0, 0);
+        local.transform.position = new Vector3(9, 2, 1);
+        SendUntil(9);
+        Check(world.IsItemHolder(key, a.PlayerId), "Клиенты видят полёт брошенного предмета");
+        local.Body.velocity = Vector3.zero;
+        local.transform.position = new Vector3(11, 0, 1);
+        sender.Update(0.1f);
+        Await(() => remote.Body.position.x == 11 && !remote.Body.isKinematic, a, b);
+        receiver.HandleRemoteTransform(key, new Vector3(55,0,0), default, a.PlayerId);
+        Check(!world.IsItemHolder(key, a.PlayerId) && remote.Body.position.x == 11,
+            "Конечная позиция доставлена по TCP, запоздалый UDP игнорируется");
+        receiver.HandleRemoteClaim(key, a.PlayerId);
+        receiver.HandleRemoteTransform(key, new Vector3(12,0,0), default, a.PlayerId);
+        receiver.Reset();
+        Check(!remote.Body.isKinematic, "При разрыве связи физика предмета восстанавливается");
+        remote.Body.isKinematic = true;
+        receiver.HandleRemoteClaim(key, a.PlayerId);
+        receiver.HandleRemoteTransform(key, new Vector3(14,0,0), default, a.PlayerId);
+        receiver.HandleRemoteRelease(key);
+        Check(remote.Body.isKinematic, "Отпускание сохраняет штатную фиксацию предмета");
+        remote.Body.isKinematic = false;
+        local.transform.parent = GameAccess.Player.transform;
+        local.transform.position = new Vector3(16, 0, 0);
+        granted = false;
+        sender.Update(0.1f);
+        local.transform.parent = null;
+        Await(() => granted, a, b);
+        sender.Update(0.1f);
+        Await(() => remote.Body.position.x == 16 && !world.IsItemHolder(key, a.PlayerId), a, b);
+        Check(!remote.Body.isKinematic, "Предмет отпущен до ответа сервера без зависания захвата");
+        a.OnMessage -= ack;
+    }
+
     static int Main()
     {
         var dir = Path.Combine(Path.GetTempPath(), "mscmp-check-" + Guid.NewGuid().ToString("N"));
@@ -75,7 +181,9 @@ class Review
             Await(() => udpReceived, a, b);
             Check(udpReceived, "Состояние игрока прошло через UDP сервера");
             GameAccess.Player = new GameObject();
+            CheckAvatar();
             Call(mod, "GameLoad");
+            CheckItems(a, b, Field<ItemSync>(mod, "_items"), world);
             var chat = Field<MscMp.Client.Ui.ChatOverlay>(mod, "_chat");
             void Press(KeyCode key)
             {

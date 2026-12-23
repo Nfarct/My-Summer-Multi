@@ -13,7 +13,11 @@ namespace MscMp.Client.Game
             public int Id;
             public string Name;
             public GameObject Avatar;
-            public Animator Animator;
+            public Animation Motion;
+            public bool? Walking;
+            public Transform Hand;
+            public GameObject Tool;
+            public int ToolId;
             public readonly List<SamplePoint> Buffer = new List<SamplePoint>();
             public VitalsState Vitals;
             public bool Dead;
@@ -36,20 +40,6 @@ namespace MscMp.Client.Game
             if (_players.ContainsKey(id)) return;
             var rp = new RemotePlayer { Id = id, Name = name };
             _players[id] = rp;
-            EnsureAvatar(rp);
-        }
-
-        /// <summary>
-        /// Аватар создаётся, как только в сцене есть PLAYER. По README подключаются в главном
-        /// меню — там PLAYER ещё нет, и раньше аватар не создавался никогда (игрок невидим).
-        /// </summary>
-        private static void EnsureAvatar(RemotePlayer rp)
-        {
-            if (rp.Avatar != null || GameAccess.Player == null) return;
-            rp.Avatar = CreateAvatar(rp.Name);
-            if (rp.Avatar == null) return;
-            var r = rp.Avatar.GetComponent<RemotePlayerRef>();
-            if (r != null) rp.Animator = r.Animator;
         }
 
         public string GetName(int id)
@@ -101,7 +91,7 @@ namespace MscMp.Client.Game
             RemotePlayer p;
             if (!_players.TryGetValue(playerId, out p)) return;
             p.Dead = dead;
-            if (p.Avatar != null) p.Avatar.SetActive(!dead); // труп спрятан (рагдолл — аудит TODO)
+            if (p.Avatar != null) p.Avatar.SetActive(!dead && p.VehicleId < 0 && p.Buffer.Count > 0);
         }
 
         public void Update(float dt)
@@ -109,29 +99,43 @@ namespace MscMp.Client.Game
             float renderTime = Time.time - 0.1f;
             foreach (var p in _players.Values)
             {
-                EnsureAvatar(p);
-                if (p.Avatar == null) continue;
-
-                // едет в технике — прячем аватар (игрок «внутри»), позицию не трогаем
-                if (p.VehicleId >= 0)
+                // Не показываем аватар в точке локального игрока до первого пакета.
+                if (p.VehicleId >= 0 || p.Dead || GameAccess.Player == null)
                 {
-                    p.Avatar.SetActive(false);
+                    if (p.Avatar != null) p.Avatar.SetActive(false);
                     continue;
                 }
-                p.Avatar.SetActive(!p.Dead);
 
                 var snap = Sample(p.Buffer, renderTime);
                 if (!snap.HasValue) continue;
-
                 var s = snap.Value;
+                if (p.Avatar == null) CreateAvatar(p);
                 p.Avatar.transform.position = new Vector3(s.Position.X, s.Position.Y, s.Position.Z);
                 p.Avatar.transform.rotation = new Quaternion(s.Rotation.X, s.Rotation.Y, s.Rotation.Z, s.Rotation.W);
 
-                if (p.Animator != null)
+                if (!p.Avatar.activeSelf)
                 {
-                    SafeSetFloat(p.Animator, "Speed", s.Speed);
-                    SafeSetBool(p.Animator, "Crouch", (s.Flags & PlayerFlags.Crouch) != 0);
-                    SafeSetBool(p.Animator, "Sit", (s.Flags & PlayerFlags.Sit) != 0);
+                    p.Avatar.SetActive(true);
+                    p.Walking = null;
+                }
+                int tool = s.AnimationId & 127;
+                if (tool != p.ToolId)
+                {
+                    if (p.Tool != null) UnityEngine.Object.Destroy(p.Tool);
+                    p.Tool = PlayerEquipment.ShowTool(p.Hand, tool);
+                    p.ToolId = tool;
+                }
+                if (p.Tool != null)
+                {
+                    float turn = (s.AnimationId & 128) != 0 ? 35f * Mathf.Sin(Time.time * 22f) : 0f;
+                    p.Tool.transform.localRotation = Quaternion.Euler(0, 0, turn);
+                }
+                bool walking = s.Speed > 0.15f;
+                if (p.Motion != null && p.Walking != walking)
+                {
+                    p.Walking = walking;
+                    string clip = walking ? "fat_walk" : "fat_standing";
+                    if (p.Motion.GetClip(clip) != null) p.Motion.CrossFade(clip, 0.15f);
                 }
             }
         }
@@ -169,17 +173,21 @@ namespace MscMp.Client.Game
 
         // ---------- аватар ----------
 
-        /// <summary>Удаляем и контейнер DontDestroyOnLoad — раньше он копился при каждом входе.</summary>
         private static void DestroyAvatar(RemotePlayer p)
         {
-            if (p.Avatar == null) return;
-            var holder = p.Avatar.transform.parent;
-            UnityEngine.Object.Destroy(holder != null ? holder.gameObject : p.Avatar);
+            if (p.Avatar != null)
+            {
+                p.Avatar.SetActive(false);
+                UnityEngine.Object.Destroy(p.Avatar);
+            }
             p.Avatar = null;
-            p.Animator = null;
+            p.Motion = null;
+            p.Hand = null;
+            p.Tool = null;
+            p.ToolId = 0;
+            p.Walking = null;
         }
 
-        /// <summary>Новая сцена: аватары-клоны старого PLAYER пересоздадим от нового.</summary>
         public void OnSceneReload()
         {
             foreach (var p in _players.Values)
@@ -189,61 +197,64 @@ namespace MscMp.Client.Game
             }
         }
 
-        private static GameObject CreateAvatar(string name)
+        private static void CreateAvatar(RemotePlayer p)
         {
-            var player = GameAccess.Player;
-            if (player == null) return null;
-
-            var clone = UnityEngine.Object.Instantiate(player);
-            clone.name = "REMOTE_PLAYER_" + name;
-
-            // Выключаем всё управление, оставляем визуал и аниматор
-            foreach (var b in clone.GetComponentsInChildren<Behaviour>(true))
+            // PLAYER — контроллер от первого лица. Инструменты (2Spanner и др.)
+            // находятся вне камеры и оставались видимыми даже после её удаления.
+            // Берём только визуальную часть пешехода из текущей сцены, без AI и физики.
+            var humans = GameObject.Find("HUMANS");
+            var walkers = humans == null ? null : humans.transform.Find("Randomizer/Walkers");
+            Transform model = null;
+            if (walkers != null)
             {
-                if (b is Animator) continue;
-                b.enabled = false;
+                for (int i = 0; i < walkers.childCount; i++)
+                {
+                    model = walkers.GetChild((p.Id % walkers.childCount + i) % walkers.childCount).Find("Pivot/Char");
+                    if (model != null && model.Find("bodymesh") != null) break;
+                    model = null;
+                }
             }
-            foreach (var c in clone.GetComponentsInChildren<Camera>(true))
-                UnityEngine.Object.Destroy(c.gameObject);
-            foreach (var a in clone.GetComponentsInChildren<AudioListener>(true))
-                UnityEngine.Object.Destroy(a);
-            // Коллайдеры и физика клона толкали бы машины и предметы локального игрока.
-            foreach (var col in clone.GetComponentsInChildren<Collider>(true))
-                col.enabled = false;
-            foreach (var body in clone.GetComponentsInChildren<Rigidbody>(true))
-                body.isKinematic = true;
 
-            var animator = Compat.GetComponentInChildren<Animator>(clone, true);
-            var rp = clone.AddComponent<RemoteAvatarTag>();
-            rp.PlayerName = name;
-
-            var holder = new GameObject("MscMpRemoteHolder");
-            UnityEngine.Object.DontDestroyOnLoad(holder);
-            clone.transform.SetParent(holder.transform, false);
-
-            // сохраним ссылку на аниматор
-            var manager = clone.GetComponent<RemotePlayerRef>();
-            if (manager == null)
+            var root = new GameObject("REMOTE_PLAYER_" + p.Name);
+            root.SetActive(false);
+            root.AddComponent<RemoteAvatarTag>().PlayerName = p.Name;
+            p.Avatar = root;
+            if (model == null)
             {
-                var r = clone.AddComponent<RemotePlayerRef>();
-                r.Animator = animator;
+                // На сценах без пешеходов оставляем видимый маркер без коллизий.
+                MscMpClient.LogLine("Для игрока " + p.Id + " не найдена модель пешехода, показан маркер.");
+                var marker = GameObject.CreatePrimitive(PrimitiveType.Capsule);
+                marker.transform.SetParent(root.transform, false);
+                marker.GetComponent<Collider>().enabled = false;
+                marker.transform.localScale = new Vector3(0.48f, 0.85f, 0.48f);
+                marker.transform.localPosition = new Vector3(0f, 0.6f, 0f);
+                return;
             }
-            return clone;
+
+            var visual = UnityEngine.Object.Instantiate(model.gameObject);
+            visual.transform.SetParent(root.transform, false);
+            visual.transform.localRotation = model.localRotation;
+            // Координаты PLAYER приходят от центра контроллера высотой 0.5 м.
+            visual.transform.localPosition = model.localPosition - new Vector3(0f, 0.25f, 0f);
+            foreach (var b in visual.GetComponentsInChildren<Behaviour>(true))
+                b.enabled = b is Animation;
+            foreach (var r in visual.GetComponentsInChildren<SkinnedMeshRenderer>(true))
+            {
+                // У исходного пешехода модель может быть отключена из-за расстояния.
+                r.gameObject.SetActive(true);
+                r.enabled = true;
+            }
+            p.Hand = visual.transform.Find("skeleton/pelvis/spine_middle/spine_upper/collar_right/shoulder_right/arm_right/hand_right");
+            var skeleton = visual.transform.Find("skeleton");
+            p.Motion = skeleton == null ? null : skeleton.gameObject.GetComponent<Animation>();
+            visual.SetActive(true);
+            MscMpClient.LogLine("Аватар игрока " + p.Id + " создан по сетевым координатам.");
         }
-
-        // костыль: нужно передать animator обратно в менеджер
-        private static void SafeSetFloat(Animator a, string p, float v) { try { a.SetFloat(p, v); } catch { } }
-        private static void SafeSetBool(Animator a, string p, bool v) { try { a.SetBool(p, v); } catch { } }
     }
 
     /// <summary>Метка удалённого аватара (для отладки/поиска).</summary>
     public sealed class RemoteAvatarTag : MonoBehaviour
     {
         public string PlayerName = string.Empty;
-    }
-
-    public sealed class RemotePlayerRef : MonoBehaviour
-    {
-        public Animator Animator;
     }
 }
