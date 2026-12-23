@@ -13,7 +13,7 @@ using MscMp.Client.Save;
 using MscMp.Client.Game;
 using UnityEngine;
 
-class Review
+partial class Review
 {
     const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
     const int Boat = (int)VehicleId.Boat;
@@ -62,7 +62,7 @@ class Review
             "Аватар активен в полученной позиции");
         players.NotifyEnterVehicle(10, Boat);
         players.Update(0.1f);
-        Check(!root.activeSelf, "Водитель скрыт в транспорте");
+        Check(root.activeSelf, "Водитель остаётся виден в транспорте");
         players.NotifyExitVehicle(10, Boat);
         players.Update(0.1f);
         Check(root.activeSelf, "После выхода из транспорта игрок снова виден");
@@ -80,6 +80,7 @@ class Review
         var items = new GameObject("ITEMS");
         items.transform.Children.Add(local.name, local.transform);
         GameObject.scene.Add("ITEMS", items);
+        local.transform.rotation = new Quaternion(0,0,0,1);
         sender.RegisterScene();
         GameObject.scene.Remove("ITEMS");
         receiver.Register(remote, key);
@@ -103,6 +104,7 @@ class Review
             sender.Update(0.1f);
             Await(() => {
                 if (next.ElapsedMilliseconds > 80) { sender.Update(0.1f); next.Restart(); }
+                receiver.Update(.016f);
                 return remote.Body.position.x == x;
             }, a, b);
         }
@@ -272,27 +274,87 @@ class Review
             a.OnMessage -= OnDeath;
             GameAccess.Player = new GameObject();
             CheckAvatar();
+            CheckNewEvents(tcp,udp,a,b,world);
+            CheckNetworkMatrix(a);
             Call(mod, "GameLoad");
             CheckItems(a, b, Field<ItemSync>(mod, "_items"), world);
             CheckLateJoin(tcp, udp, a, b, world);
             var chat = Field<MscMp.Client.Ui.ChatOverlay>(mod, "_chat");
+            int submissions = 0, received = 0;
+            string chatText = null;
+            chat.OnSend += text => { submissions++; chatText = text; };
+            void ReceiveChat(MsgType type, PacketReader packet)
+            {
+                if (type == MsgType.Chat && packet.ReadInt32() == b.PlayerId && packet.ReadString() == "Привет")
+                    received++;
+            }
+            a.OnMessage += ReceiveChat;
             void Press(KeyCode key)
             {
+                Time.frameCount++;
                 Input.Pressed = key;
                 try { Call(mod, "Tick"); }
                 finally { Input.Pressed = null; }
             }
+            void DrawKey(KeyCode key, char character = '\0')
+            {
+                Event.current = new Event { type = EventType.KeyDown, keyCode = key, character = character };
+                chat.Draw();
+            }
+            void TypeText(string text)
+            {
+                if (chat.Typing) chat.CloseInput();
+                Press(KeyCode.T);
+                Time.frameCount++;
+                GUI.Typed = text;
+                Event.current = new Event();
+                chat.Draw();
+            }
             Press(KeyCode.Return);
-            Check(!chat.Typing, "Enter оставляет чат закрытым для входа в режим вождения");
+            DrawKey(KeyCode.Return);
+            Check(!chat.Typing && Event.current.type == EventType.KeyDown, "Enter оставляет чат закрытым для входа в режим вождения");
             Press(KeyCode.KeypadEnter);
             Check(!chat.Typing, "Num Enter не открывает чат");
-            Press(KeyCode.T);
+            TypeText(" Привет ");
             Check(chat.Typing, "T открывает чат");
             Press(KeyCode.Return);
-            Check(!chat.Typing && chat.Submissions == 1, "Enter отправляет сообщение в открытом чате");
-            Press(KeyCode.T);
+            DrawKey(KeyCode.Return);
+            Check(!chat.Typing && submissions == 1 && chatText == "Привет", "Enter в Update и OnGUI отправляет сообщение один раз");
+            Await(() => received == 1, a, b);
+            Check(received == 1, "Второй клиент получил сообщение из открытого поля");
+            foreach (var key in new[] { KeyCode.Return, KeyCode.KeypadEnter })
+            {
+                TypeText("Тест");
+                int prev = submissions;
+                DrawKey(key);
+                Check(!chat.Typing && chatText == "Тест" && submissions == prev + 1 &&
+                    Event.current.type == EventType.Used && GUI.Focus != "mscmp_chat",
+                    "IMGUI обрабатывает " + key + " до поля и снимает фокус");
+            }
+            foreach (char ch in new[] { '\r', '\n' })
+            {
+                TypeText("Символ");
+                int prev = submissions;
+                DrawKey(KeyCode.None, ch);
+                Check(!chat.Typing && submissions == prev + 1, "Перенос строки без KeyCode " + (int)ch);
+            }
+            TypeText("   ");
+            int oldCount = submissions;
+            DrawKey(KeyCode.Return);
+            Check(!chat.Typing && submissions == oldCount, "Пустой Enter закрывает поле без отправки");
+            TypeText("Отменить");
+            DrawKey(KeyCode.Escape);
+            Check(!chat.Typing && submissions == oldCount, "Esc в OnGUI закрывает чат без отправки");
+            TypeText("Отменить");
             Press(KeyCode.Escape);
-            Check(!chat.Typing && chat.Submissions == 1, "Esc закрывает чат без отправки");
+            Check(!chat.Typing && submissions == oldCount, "Esc в Update закрывает чат без отправки");
+            TypeText("Резерв");
+            Input.inputString = "\r";
+            Press(KeyCode.None);
+            Input.inputString = "";
+            Check(!chat.Typing && submissions == oldCount + 1, "Перенос строки из Input.inputString закрывает чат");
+            if (chat.Typing) chat.CloseInput();
+            a.OnMessage -= ReceiveChat;
             Press(KeyCode.F4);
             Press(KeyCode.T);
             Check(!chat.Typing, "Ввод в меню подключения не открывает чат");
@@ -455,7 +517,21 @@ class Review
                 .WriteSingle(4).WriteSingle(5).WriteSingle(6));
             Await(() => world.GetPlayer(bad.PlayerId)?.Vitals.Hunger == 37, bad, b);
             server.Stop();
+            var restored = new GameServer(options);
+            Check(Field<System.Collections.Generic.Dictionary<string,byte[]>>(restored,"_doors").ContainsKey("yard/front"),
+                "После перезапуска восстановлено последнее положение двери");
+            Check(Field<System.Collections.Generic.Dictionary<string,ProductState>>(restored,"_products").Count == 1,
+                "Снимок мира сохраняет неиспользованные покупки");
             Check(world.PlayerCount == 0, "При остановке сервера завершены обе сессии");
+            Check(Field<System.Collections.Generic.Dictionary<string,int>>(restored,"_stock")["Milk"]==2,
+                "При перезапуске сохранена полка магазина");
+            var snapshotFile=Path.Combine(dir,"world","network.v1");
+            var bytes=File.ReadAllBytes(snapshotFile);
+            bytes[bytes.Length-1]^=1;
+            File.WriteAllBytes(snapshotFile,bytes);
+            var damaged=new GameServer(options);
+            Check(Field<System.Collections.Generic.Dictionary<string,byte[]>>(damaged,"_doors").Count==0 &&
+                new SaveManager(dir,"world").LoadAll().Count>0, "Повреждённый сетевой снимок не портит базовый мир");
             var restarted = new WorldState(options);
             var restoredPlayer = restarted.AddPlayer("Test", null, out _);
             Check(restoredPlayer != null && restoredPlayer.Vitals.Hunger == 37,

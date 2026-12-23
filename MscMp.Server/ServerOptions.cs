@@ -8,6 +8,8 @@ namespace MscMp.Server
         public int TcpPort = Protocol.DefaultTcpPort;
         public int UdpPort = Protocol.DefaultUdpPort;
         public bool LocalHost;
+        public bool LoopbackOnly;
+        public bool SharedCar;
         public string Password = string.Empty;      // пусто = без пароля
         public string DataDir = "data";             // рабочая папка сервера (сейвы, состояние)
         public string WorldName = "world";          // папка сейва мира внутри DataDir
@@ -24,6 +26,8 @@ namespace MscMp.Server
                 string Next() { return i + 1 < args.Length ? args[++i] : string.Empty; }
                 switch (a)
                 {
+                    case "--loopback": o.LoopbackOnly = true; break;
+                    case "--shared-car": o.SharedCar = true; break;
                     case "--local-host": o.LocalHost = true; break;
                     case "--tcp-port": o.TcpPort = int.Parse(Next()); break;
                     case "--udp-port": o.UdpPort = int.Parse(Next()); break;
@@ -32,7 +36,7 @@ namespace MscMp.Server
                     case "--world": o.WorldName = Next(); break;
                     case "--max-players": o.MaxPlayers = int.Parse(Next()); break;
                     case "--help":
-                        Console.WriteLine("MscMp.Server --tcp-port 17877 --udp-port 17878 --password secret --data data --world world");
+                        Console.WriteLine("MscMp.Server --tcp-port 17877 --udp-port 17878 --password secret --data data --world world [--shared-car] [--loopback]");
                         Environment.Exit(0);
                         break;
                 }

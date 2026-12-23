@@ -40,6 +40,7 @@ namespace MscMp.Client.Game
         /// <summary>Перерегистрировать технику (вызывать при загрузке сцены).</summary>
         public static void Scan()
         {
+            SeatData.Clear();
             _byId.Clear();
             _rigid.Clear();
             foreach (var e in Entries)

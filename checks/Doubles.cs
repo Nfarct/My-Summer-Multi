@@ -28,10 +28,11 @@ namespace UnityEngine
     {
         public static float Sin(float x) => MathF.Sin(x);
         public static float Clamp01(float x) => Math.Clamp(x, 0, 1);
+        public static float Min(float x, float y) => Math.Min(x, y);
         public static float Max(float x, float y) => Math.Max(x, y);
         public static float Abs(float x) => Math.Abs(x);
     }
-    public class Time { public static float time, deltaTime = 0.1f; }
+    public class Time { public static int frameCount; public static float time, deltaTime = 0.1f; }
     public class Transform
     {
         public Vector3 position;
@@ -91,22 +92,55 @@ namespace UnityEngine
     public enum PrimitiveType { Capsule }
     public class Animation : Behaviour
     {
+        public float speed; public Animation this[string key] => this;
         public object GetClip(string name) => null;
         public void CrossFade(string name, float fade) { }
     }
     public class SkinnedMeshRenderer { public bool enabled; public GameObject gameObject; }
     public class Animator : Behaviour { public void SetBool(string p, bool v) { } public void SetFloat(string p, float v) { } }
-    public enum KeyCode { Return, F, F5, F4, Escape, KeypadEnter, T }
+    public enum KeyCode { None, Return, F, F5, F4, F8, Escape, KeypadEnter, T }
     public static class Debug { public static void Log(string s) { } }
     public static class Input
     {
         public static KeyCode? Pressed;
+        public static string inputString = "";
         public static bool GetKeyDown(KeyCode k) => Pressed == k;
     }
     public static class Application { public static string persistentDataPath => Environment.GetEnvironmentVariable("USERPROFILE"); }
     public struct Rect { public Rect(float x, float y, float w, float h) { } }
     public class Screen { public static int width, height; }
-    public static class GUI { public static void Label(Rect r, string s) { } }
+    public enum EventType { Repaint, KeyDown, Used }
+    public class Event
+    {
+        public static Event current = new Event();
+        public EventType type;
+        public KeyCode keyCode;
+        public char character;
+        public void Use() { type = EventType.Used; }
+    }
+    public struct Color
+    {
+        public static Color white;
+        public Color(float r, float g, float b, float a) { }
+    }
+    public static class GUI
+    {
+        public static Color color;
+        public static string Focus, Typed;
+        public static void Label(Rect r, string s) { }
+        public static bool Button(Rect r, string s) => false;
+        public static void SetNextControlName(string name) { }
+        public static void FocusControl(string name) => Focus = name;
+        public static string GetNameOfFocusedControl() => Focus;
+        public static string TextField(Rect r, string value, int length)
+        {
+            // Model a focused IMGUI field that consumes the event before returning.
+            if (Event.current.type == EventType.KeyDown) Event.current.Use();
+            string result = Typed ?? value;
+            Typed = null;
+            return result;
+        }
+    }
     public static class GUILayout { public static void Window(int n, Rect r, Action<int> a, string title) { } }
 }
 namespace MSCLoader
@@ -127,16 +161,6 @@ namespace MSCLoader
 }
 namespace MscMp.Client.Ui
 {
-    public class ChatOverlay
-    {
-        public Action<string> OnSend; public bool Typing;
-        public void CloseInput() => Typing = false;
-        public void OpenInput() => Typing = true;
-        public void SubmitInput() { Submissions++; CloseInput(); }
-        public int Submissions;
-        public void Draw() { }
-        public void AddMessage(string a, string b) { }
-    }
     public class DummyHost
     {
         public bool Active;
@@ -147,6 +171,7 @@ namespace MscMp.Client.Ui
     public class MpMenu
     {
         public bool DisconnectOnNextFrame, ConnectOnNextFrame, StopHost, StartHost, PortholeMode, Connected, Connecting, Visible;
+        public void Preview(bool game,int id) {} public int Model, Outfit, Tint, Pants, Shoes; public bool Changed;
         public string Host, PlayerName, TcpPort, UdpPort, GuestTcp, GuestUdp, Password, Status;
         public DummyHost Local = new();
         public void DrawWindow(int i) { }
@@ -183,12 +208,53 @@ namespace MscMp.Client.Game
         public static void Poll() { }
         public static GameObject ShowTool(Transform hand, int id) => null;
     }
+    internal class WeatherSync
+    {
+        internal void Bind() {}
+        internal void Write(MscMp.Shared.PacketWriter w) {}
+        internal void Apply(MscMp.Shared.WeatherState s) {}
+    }
+    internal static class ChatMovement { internal static void Set(bool typing) {} }
+    internal class VehicleControls
+    {
+        public void Capture(ref MscMp.Shared.VehicleNetState s) {}
+        public void Apply(MscMp.Shared.VehicleNetState s) {}
+    }
+    public class AvatarPose : UnityEngine.MonoBehaviour
+    {
+        public void Bind(UnityEngine.GameObject v,byte o,byte t) {}
+        public void Show(MscMp.Shared.PlayerNetState s,int id,bool passenger) {}
+        public static void Read(ref MscMp.Shared.PlayerNetState s) {}
+    }
+    internal class SceneSync
+    {
+        internal SceneSync(MscMp.Client.Net.MpConnection net) {}
+        public int Count => 0;
+        internal void Reset() {}
+        internal void Scan() {}
+        internal void Update(float dt) {}
+        internal void Receive(MscMp.Shared.PacketReader r) { MscMp.Shared.InteractionState.Read(r); }
+    }
+    internal class ProductSync
+    {
+        internal class StoreDouble
+        {
+            internal void Receive(MscMp.Shared.PacketReader r) { r.ReadString();r.ReadInt32(); }
+        }
+        internal StoreDouble Store = new StoreDouble();
+        internal ProductSync(MscMp.Client.Net.MpConnection net,ItemSync items) {}
+        internal void Reset() {}
+        internal void Scan() {}
+        internal void Update() {}
+        internal void Receive(MscMp.Shared.PacketReader r) { MscMp.Shared.ProductState.Read(r); }
+    }
     public static class GameAccess
     {
         public static GameObject Player;
         public static bool MoneyFound, VitalsFound; public static float Cash;
         public static float GetMoney() => Cash;
         public static void SetMoney(float m) { Cash = m; }
+        public static int Day;
         public static bool GetClock(out float t) { t = 0; return false; }
         public static void SetClock(float t) { }
         public static void Probe() { }

@@ -59,6 +59,20 @@ namespace MscMp.Shared
             return _stream.ToArray();
         }
 
+        // The socket frame is built directly from the writer buffer, without
+        // allocating an intermediate payload or a second typed packet.
+        public byte[] Frame(byte type, uint? token)
+        {
+            int length = checked((int)_stream.Length);
+            var frame = new byte[length+5];
+            uint prefix = token ?? (uint)(length+1);
+            frame[0]=(byte)prefix; frame[1]=(byte)(prefix>>8);
+            frame[2]=(byte)(prefix>>16); frame[3]=(byte)(prefix>>24);
+            frame[4]=type;
+            Buffer.BlockCopy(_stream.GetBuffer(),0,frame,5,length);
+            return frame;
+        }
+
         /// <summary>Тип пакета — первый байт payload.</summary>
         public byte[] ToArray(byte msgType)
         {
@@ -103,17 +117,20 @@ namespace MscMp.Shared
         public string ReadString()
         {
             int len = _reader.ReadInt32();
-            if (len <= 0) return string.Empty;
+            if (len < 0 || len > Remaining) throw new EndOfStreamException();
+            if (len == 0) return string.Empty;
             return Encoding.UTF8.GetString(_reader.ReadBytes(len));
         }
 
         public byte[] ReadBytes()
         {
             int len = _reader.ReadInt32();
-            if (len <= 0) return new byte[0];
+            if (len < 0 || len > Remaining) throw new EndOfStreamException();
+            if (len == 0) return new byte[0];
             return _reader.ReadBytes(len);
         }
 
+        public long Position { get { return _stream.Position; } set { _stream.Position = value; } }
         public int Remaining { get { return (int)(_stream.Length - _stream.Position); } }
 
         public void Dispose()

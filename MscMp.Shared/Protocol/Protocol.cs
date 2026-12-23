@@ -50,6 +50,9 @@ namespace MscMp.Shared
         ItemHeld = 47,      // S->C: string key, int32 playerId (-1 = свободен) — кто держит предмет
 
         // ---- UDP ----
+        Interaction = 48,   // scene key, open/on, optional local rotation
+        Product = 49,       // server-ordered creation, contents and consumption
+        Stock = 54,         // shop shelf key, previous and current Bought count
         UdpBind = 50,       // C->S: токен (привязка UDP endpoint к сессии)
         UdpPlayerState = 51,// C->S / S->C(+playerId): поза игрока
         UdpVehicleState = 52,// C->S / S->C(+vehicleId): трансформ техники
@@ -79,7 +82,7 @@ namespace MscMp.Shared
 
     public static class Protocol
     {
-        public const int Version = 3;
+        public const int Version = 4;
         /// <summary>Сетевой идентификатор второй сатсумы (первая — 0).</summary>
         public const int Satsuma2VehicleId = 1;
 

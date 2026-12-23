@@ -52,14 +52,46 @@ namespace MscMp.Client.Ui
 
         public void SubmitInput()
         {
+            if (!Typing) return;
             string text = _input.Trim();
             CloseInput();
             if (!string.IsNullOrEmpty(text) && OnSend != null)
                 OnSend(text);
         }
 
+        public void PollInput()
+        {
+            if (!Typing) return;
+            if (Input.GetKeyDown(KeyCode.Escape))
+            {
+                CloseInput();
+                return;
+            }
+            string typed = Input.inputString;
+            if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter) ||
+                (!string.IsNullOrEmpty(typed) && (typed.IndexOf('\r') >= 0 || typed.IndexOf('\n') >= 0)))
+                SubmitInput();
+        }
+
         public void Draw()
         {
+            // A focused IMGUI field can consume KeyDown. Handle chat commands
+            // before drawing it, including character-only events on older Unity.
+            var e = Event.current;
+            if (Typing && e.type == EventType.KeyDown)
+            {
+                if (e.keyCode == KeyCode.Escape)
+                {
+                    e.Use();
+                    CloseInput();
+                }
+                else if (e.keyCode == KeyCode.Return || e.keyCode == KeyCode.KeypadEnter ||
+                         e.character == '\r' || e.character == '\n')
+                {
+                    e.Use();
+                    SubmitInput();
+                }
+            }
             if (_releaseFocus)
             {
                 if (GUI.GetNameOfFocusedControl() == "mscmp_chat")
@@ -94,18 +126,6 @@ namespace MscMp.Client.Ui
                 GUI.SetNextControlName("mscmp_chat");
                 _input = GUI.TextField(new Rect(10, Screen.height - 32, width, 24), _input, 300);
                 GUI.FocusControl("mscmp_chat");
-
-                if (Event.current.type == EventType.KeyDown &&
-                    (Event.current.keyCode == KeyCode.Return || Event.current.keyCode == KeyCode.KeypadEnter))
-                {
-                    SubmitInput();
-                    Event.current.Use();
-                }
-                else if (Event.current.type == EventType.KeyDown && Event.current.keyCode == KeyCode.Escape)
-                {
-                    CloseInput();
-                    Event.current.Use();
-                }
             }
             GUI.color = Color.white;
         }

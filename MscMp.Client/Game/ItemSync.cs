@@ -17,6 +17,12 @@ namespace MscMp.Client.Game
             public Rigidbody Frozen;
             public PartMount Mount;
             public float DropTime = -1f;
+            public int LastSeq = -1;
+            public ushort Sequence;
+            public Vector3 From, Target;
+            public Quaternion StartRotation, EndRotation;
+            public float Elapsed, Duration, Arrived;
+            public Rigidbody MovingBody;
         }
 
         private readonly MpConnection _conn;
@@ -24,6 +30,23 @@ namespace MscMp.Client.Game
         // Подтверждение может прийти ещё в меню, когда предметов нет.
         private readonly Dictionary<string, int> _holders = new Dictionary<string, int>();
         private float _sendTimer, _settleTime;
+        private readonly List<ItemEntry> _moving = new List<ItemEntry>();
+        public int Count { get { return _items.Count; } }
+
+        public void Forget(string key)
+        {
+            ItemEntry e;
+            if (_items.TryGetValue(key, out e))
+            {
+                if (e.Holder == _conn.PlayerId || e.ClaimPending)
+                    _conn.SendTcp(MsgType.ItemRelease, w => w.WriteString(key));
+                Thaw(e);
+                _moving.Remove(e);
+                _items.Remove(key);
+            }
+            _holders.Remove(key);
+            _deferred.Remove(key);
+        }
 
         // A reliable update can arrive with Welcome, before the save and the scene.
         // Keep only the last state per key. A live update always takes precedence.
@@ -41,10 +64,14 @@ namespace MscMp.Client.Game
         {
             if (item.Frozen != null) item.Frozen.isKinematic = false;
             item.Frozen = null;
+            item.MovingBody = null;
+            item.LastSeq = -1;
+            item.Duration = 0;
         }
 
         public void Reset()
         {
+            _moving.Clear();
             _holders.Clear();
             _deferred.Clear();
             _sendTimer = _settleTime = 0;
@@ -67,6 +94,7 @@ namespace MscMp.Client.Game
                 if (_conn.IsConnected && (e.Holder == _conn.PlayerId || e.ClaimPending))
                     Release(e);
             }
+            _moving.Clear();
             _items.Clear();
             _sendTimer = 0;
         }
@@ -103,6 +131,11 @@ namespace MscMp.Client.Game
             }
         }
 
+        private static IEnumerable<Transform> Children(Transform parent)
+        {
+            for(int i=0;i<parent.childCount;i++) yield return parent.GetChild(i);
+        }
+
         public void RegisterScene()
         {
             // The cars are released from their spawn anchors during scene setup.
@@ -115,7 +148,13 @@ namespace MscMp.Client.Game
             if (PartsDoubler.Originals.Count == 0)
             {
                 var parts = GameObject.Find("CARPARTS");
-                if (parts != null) RegisterChildren(parts.transform, "parts/", true);
+                if (parts != null)
+                {
+                    int partIndex=0;
+                    foreach (var group in Children(parts.transform))
+                        foreach (var part in Children(group))
+                            Register(part.gameObject, part.gameObject.name + "#" + partIndex++);
+                }
             }
             MscMpClient.LogLine("Предметов для синхронизации: " + _items.Count);
             var objects = new List<GameObject>();
@@ -144,7 +183,11 @@ namespace MscMp.Client.Game
             _holders[key] = remotePlayerId;
             _deferred.Remove(key);
             ItemEntry e;
-            if (_items.TryGetValue(key, out e)) e.Holder = remotePlayerId;
+            if (_items.TryGetValue(key, out e) && e.Holder != remotePlayerId)
+            {
+                Thaw(e);
+                e.Holder = remotePlayerId;
+            }
         }
 
         public void HandleRemoteRelease(string key)
@@ -199,7 +242,7 @@ namespace MscMp.Client.Game
             _deferred.Clear();
         }
 
-        public void HandleRemoteTransform(string key, Vector3 pos, Quaternion rot, int owner = -1)
+        public void HandleRemoteTransform(string key, Vector3 pos, Quaternion rot, int owner = -1, int sequence = -1)
         {
             int holder;
             if (owner >= 0 && (!_holders.TryGetValue(key, out holder) || holder != owner)) return;
@@ -217,6 +260,24 @@ namespace MscMp.Client.Game
                     rb.isKinematic = true;
                     e.Frozen = rb;
                 }
+                if (owner >= 0 && sequence >= 0)
+                {
+                    if (e.LastSeq >= 0 && (short)(sequence - e.LastSeq) <= 0) return;
+                    bool smooth = e.LastSeq >= 0 && Time.time - e.Arrived < .35f &&
+                        Vector3.Distance(rb.position, pos) < 4f;
+                    e.LastSeq = sequence;
+                    e.Duration = Mathf.Max(.035f, Mathf.Min(.105f, Time.time - e.Arrived));
+                    e.Arrived = Time.time;
+                    if (smooth)
+                    {
+                        e.MovingBody = rb;
+                        e.From = rb.position; e.StartRotation = rb.rotation;
+                        e.Target = pos; e.EndRotation = rot; e.Elapsed = 0;
+                        if (!_moving.Contains(e)) _moving.Add(e);
+                        return;
+                    }
+                }
+                _moving.Remove(e);
                 rb.position = pos;
                 rb.rotation = rot;
             }
@@ -252,6 +313,17 @@ namespace MscMp.Client.Game
         public void Update(float dt)
         {
             if (!_conn.IsConnected) return;
+            for (int i = _moving.Count - 1; i >= 0; --i)
+            {
+                var e = _moving[i];
+                if (e.MovingBody == null || e.Duration <= 0f || e.Holder < 0)
+                { _moving.RemoveAt(i); continue; }
+                e.Elapsed += dt;
+                float t = Mathf.Clamp01(e.Elapsed / e.Duration);
+                e.MovingBody.position = e.From - (e.From - e.Target) * t;
+                e.MovingBody.rotation = Quaternion.Slerp(e.StartRotation, e.EndRotation, t);
+                if (t >= 1f) _moving.RemoveAt(i);
+            }
             _settleTime -= dt;
             if (_settleTime <= 0f) ReplayDeferred();
             _sendTimer -= dt;
@@ -296,7 +368,7 @@ namespace MscMp.Client.Game
                         continue;
                     }
                 }
-                _conn.SendUdp(MsgType.UdpItemState, w => WritePose(w, e));
+                _conn.SendUdp(MsgType.UdpItemState, w => { WritePose(w, e); w.WriteUInt16(++e.Sequence); });
             }
         }
     }

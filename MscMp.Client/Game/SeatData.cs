@@ -34,6 +34,10 @@ namespace MscMp.Client.Game
                 { (int)VehicleId.Boat,     new Vector3(0f, 0.6f, -1.2f) },   // скамья в корме
             };
 
+        // A null hit is cached as well: boats and mopeds use the fixed offsets.
+        private static readonly Dictionary<int,Transform> Anchors = new Dictionary<int,Transform>();
+        public static void Clear() { Anchors.Clear(); }
+
         /// <summary>Мировая точка пассажирского места.</summary>
         public static bool GetPassengerSeat(int vehicleId, out Vector3 worldPos)
         {
@@ -42,14 +46,22 @@ namespace MscMp.Client.Game
             if (go == null) return false;
 
             // 1. точный якорь (MassPassenger / PlayerPivot / ...)
-            foreach (var name in SeatObjectNames)
+            Transform anchor;
+            if (!Anchors.TryGetValue(vehicleId,out anchor) || (anchor != null && !anchor.IsChildOf(go.transform)))
             {
-                var t = FindDeep(go.transform, name);
-                if (t != null && t != go.transform)
-                {
-                    worldPos = t.position;
-                    return true;
-                }
+                anchor = null;
+                if (vehicleId != (int)VehicleId.Boat && vehicleId != (int)VehicleId.Jonnez)
+                    foreach (var name in SeatObjectNames)
+                    {
+                        anchor = FindDeep(go.transform, name);
+                        if (anchor != null && anchor != go.transform) break;
+                    }
+                Anchors[vehicleId] = anchor;
+            }
+            if (anchor != null && anchor != go.transform)
+            {
+                worldPos = anchor.position;
+                return true;
             }
 
             // 2. fallback offset

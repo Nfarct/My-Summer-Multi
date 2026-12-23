@@ -26,6 +26,8 @@ namespace MscMp.Server
             _server = server;
             _tcp = tcp;
             _tcp.NoDelay = true;
+            _tcp.ReceiveTimeout = 15000;
+            _tcp.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.KeepAlive, true);
             // Зависший клиент (загрузка сцены, фриз) не должен блокировать рассылку всем остальным.
             _tcp.SendTimeout = 5000;
             _stream = tcp.GetStream();
@@ -98,6 +100,8 @@ namespace MscMp.Server
 
         public void AttachPlayer(int playerId)
         {
+            // Permit slow scene loads. Even in the main menu clients ping every 2s.
+            _tcp.ReceiveTimeout = 120000;
             _playerId = playerId;
         }
 

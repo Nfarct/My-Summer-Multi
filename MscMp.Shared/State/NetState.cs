@@ -57,6 +57,9 @@ namespace MscMp.Shared
         InVehicle = 1 << 2,
         Carrying = 1 << 3,
         Dead = 1 << 4,
+        Smoking = 1 << 5,
+        Low = 1 << 6,
+        Airborne = 1 << 7,
     }
 
     /// <summary>Состояние игрока, летает по UDP каждый тик.</summary>
@@ -68,6 +71,8 @@ namespace MscMp.Shared
         public PlayerFlags Flags;
         public byte AnimationId;   // упрощённый id анимации (ходьба/бег/сидит/в машине...)
         public ushort Sequence;
+        // Optional avatar extension. Zero = no seat, otherwise vehicle id + 1.
+        public byte Seat, Model, Outfit, Tint, Look;
 
         public static PlayerNetState Create()
         {
@@ -101,7 +106,7 @@ namespace MscMp.Shared
             }
         }
 
-        private void WriteTo(PacketWriter w)
+        public void WriteTo(PacketWriter w)
         {
             w.WriteSingle(Position.X).WriteSingle(Position.Y).WriteSingle(Position.Z);
             w.WriteSingle(Rotation.X).WriteSingle(Rotation.Y).WriteSingle(Rotation.Z).WriteSingle(Rotation.W);
@@ -109,6 +114,8 @@ namespace MscMp.Shared
             w.WriteByte((byte)Flags);
             w.WriteByte(AnimationId);
             w.WriteUInt16(Sequence);
+            if ((Seat | Model | Outfit | Tint | Look) != 0)
+                w.WriteByte(Seat).WriteByte(Model).WriteByte(Outfit).WriteByte(Tint).WriteByte(Look);
         }
 
         public static PlayerNetState Deserialize(PacketReader r)
@@ -120,6 +127,14 @@ namespace MscMp.Shared
             s.Flags = (PlayerFlags)r.ReadByte();
             s.AnimationId = r.ReadByte();
             s.Sequence = r.ReadUInt16();
+            if (r.Remaining >= 5)
+            {
+                s.Seat = r.ReadByte();
+                s.Model = r.ReadByte();
+                s.Outfit = r.ReadByte();
+                s.Tint = r.ReadByte();
+                s.Look = r.ReadByte();
+            }
             return s;
         }
     }
@@ -144,6 +159,9 @@ namespace MscMp.Shared
         public NetVector3 Velocity;
         public NetVector3 AngularVelocity;
         public VehicleFlags Flags;
+        public bool HasDrive;
+        public float Steering, Rpm;
+        public byte Gear;
         public float Fuel;       // топливо/заряд, -1 = не применимо
         public ushort Sequence;
 
@@ -166,7 +184,7 @@ namespace MscMp.Shared
             }
         }
 
-        private void WriteTo(PacketWriter w)
+        public void WriteTo(PacketWriter w)
         {
             w.WriteByte(Vehicle);
             w.WriteSingle(Position.X).WriteSingle(Position.Y).WriteSingle(Position.Z);
@@ -176,6 +194,7 @@ namespace MscMp.Shared
             w.WriteByte((byte)Flags);
             w.WriteSingle(Fuel);
             w.WriteUInt16(Sequence);
+            if (HasDrive) w.WriteSingle(Steering).WriteSingle(Rpm).WriteByte(Gear);
         }
 
         public static VehicleNetState Deserialize(PacketReader r)
@@ -189,6 +208,11 @@ namespace MscMp.Shared
             s.Flags = (VehicleFlags)r.ReadByte();
             s.Fuel = r.ReadSingle();
             s.Sequence = r.ReadUInt16();
+            if (r.Remaining == 9)
+            {
+                s.HasDrive = true;
+                s.Steering = r.ReadSingle(); s.Rpm = r.ReadSingle(); s.Gear = r.ReadByte();
+            }
             return s;
         }
     }

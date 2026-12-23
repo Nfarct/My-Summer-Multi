@@ -109,6 +109,13 @@ namespace MscMp.Client.Save
         // ---------- отправка ----------
 
         private volatile bool _uploading;
+        private System.Threading.Thread _worker;
+        public void FlushOnExit()
+        {
+            var task = _worker;
+            if (task != null && task.IsAlive && !task.Join(4000))
+                MscMpClient.LogLine("Время ожидания отправки сохранения истекло");
+        }
 
         /// <summary>
         /// Залить локальный сейв на сервер. Файлы читаются сразу, а отправка (несколько МБ)
@@ -133,6 +140,7 @@ namespace MscMp.Client.Save
                 catch (Exception e) { System.Diagnostics.Debug.WriteLine(e); }
                 finally { _uploading = false; }
             }) { IsBackground = true, Name = "mscmp-save-upload" };
+            _worker = thread;
             thread.Start();
         }
 

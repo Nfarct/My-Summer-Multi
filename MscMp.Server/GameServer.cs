@@ -24,6 +24,66 @@ namespace MscMp.Server
         private readonly Dictionary<string, (MsgType Type, byte[] Body)> _settled =
             new Dictionary<string, (MsgType, byte[])>();
         private const int MaxSettledItems = 2048;
+        private readonly Dictionary<string,byte[]> _doors = new Dictionary<string,byte[]>();
+        private readonly Dictionary<string,ProductState> _products = new Dictionary<string,ProductState>();
+
+        private readonly Dictionary<string,int> _stock = new Dictionary<string,int>();
+        private byte[] StockPayload(string key)
+        {
+            using var w = new PacketWriter();
+            return w.WriteString(key).WriteInt32(_stock[key]).ToRawArray();
+        }
+
+        private void OnStock(ClientSession session, PacketReader r)
+        {
+            if (PlayerOf(session)==null || r.Remaining>128) return;
+            string key=r.ReadString();
+            int previous=r.ReadInt32(), next=r.ReadInt32();
+            if (key.Length==0 || key.Length>64 || previous<0 || previous>512 || next<0 || next>512 ||
+                !_stock.ContainsKey(key) && _stock.Count>=128) return;
+            int current=_stock.TryGetValue(key,out var old)?old:previous;
+            _stock[key]=Math.Clamp(current + next - previous,0,512);
+            Broadcast((byte)MsgType.Stock,StockPayload(key),-1);
+        }
+
+        private void OnSceneChange(ClientSession session, MsgType type, PacketReader r)
+        {
+            var player = PlayerOf(session);
+            if (player == null || r.Remaining > 1024) return;
+            using (var w = new PacketWriter())
+            {
+                if (type == MsgType.Interaction)
+                {
+                    var state = InteractionState.Read(r);
+                    if (state == null || (_doors.Count >= 1024 && !_doors.ContainsKey(state.Key))) return;
+                    state.Write(w);
+                    var body = w.ToRawArray();
+                    _doors[state.Key] = body;
+                    // Include the sender so simultaneous toggles converge in TCP order.
+                    // Only live messages carry the origin. Persisted/replayed states
+                    // must still apply when the server reuses player IDs.
+                    Broadcast((byte)type, w.WriteInt32(player.Id).ToRawArray(), -1);
+                    return;
+                }
+                var item = ProductState.Read(r);
+                if (item == null) return;
+                bool known = _products.TryGetValue(item.Key, out var previous);
+                if (_world.HasItemHolder(item.Key) && !_world.IsItemHolder(item.Key, player.Id)) return;
+                if (item.Kind.Length == 0)
+                {
+                    if (!known) return;
+                    _products.Remove(item.Key);
+                    _settled.Remove(item.Key);
+                }
+                else
+                {
+                    if (known && previous.Kind != item.Kind || !known && _products.Count >= 1024) return;
+                    _products[item.Key] = item;
+                }
+                item.Write(w);
+                Broadcast((byte)type, w.ToRawArray(), player.Id);
+            }
+        }
 
         private void RememberItem(string key, MsgType type, byte[] body)
         {
@@ -35,7 +95,6 @@ namespace MscMp.Server
         private UdpClient _udp;
         private Thread _tcpThread;
         private Thread _udpThread;
-        private Thread _clockThread;
         private volatile bool _running;
         private readonly HashSet<ClientSession> _sessions = new HashSet<ClientSession>();
 
@@ -57,12 +116,13 @@ namespace MscMp.Server
             _options = options;
             _saves = new SaveManager(options.DataDir, options.WorldName);
             _world = new WorldState(options);
+            RestoreNetwork();
         }
 
         public void Start()
         {
             _running = true;
-            IPAddress address = _options.LocalHost ? IPAddress.Loopback : IPAddress.Any;
+            IPAddress address = (_options.LocalHost || _options.LoopbackOnly) ? IPAddress.Loopback : IPAddress.Any;
             _tcpListener = new TcpListener(address, _options.TcpPort);
             _tcpListener.Start();
             _udp = new UdpClient(new IPEndPoint(address, _options.UdpPort));
@@ -70,10 +130,8 @@ namespace MscMp.Server
 
             _tcpThread = new Thread(AcceptLoop) { IsBackground = true, Name = "tcp-accept" };
             _udpThread = new Thread(UdpLoop) { IsBackground = true, Name = "udp-recv" };
-            _clockThread = new Thread(ClockLoop) { IsBackground = true, Name = "clock" };
             _tcpThread.Start();
             _udpThread.Start();
-            _clockThread.Start();
 
             Log.Info(string.Format("MscMp.Server запущен: TCP={0} UDP={1}, мир='{2}', сейв: {3}",
                 _options.TcpPort, _options.UdpPort, _options.WorldName,
@@ -165,6 +223,9 @@ namespace MscMp.Server
                     case MsgType.ItemClaim: lock (_itemGate) OnItemClaim(session, r); break;
                     case MsgType.ItemRelease: lock (_itemGate) OnItemRelease(session, r); break;
                     case MsgType.ItemTransform: lock (_itemGate) OnItemTransform(session, r); break;
+                    case MsgType.Stock: lock (_itemGate) OnStock(session,r); break;
+                    case MsgType.Interaction:
+                    case MsgType.Product: lock (_itemGate) OnSceneChange(session,type,r); break;
                     case MsgType.NpcBatch: OnNpcBatch(session, r); break;
                     default:
                         Log.Warn("Неизвестный TCP-пакет: " + type);
@@ -214,7 +275,8 @@ namespace MscMp.Server
                 w.WriteInt32(_world.NpcAuthorityId);
                 w.WriteSingle(player.Wallet);
                 // фичи: bit0 две сатсумы, bit1 двойные запчасти, bit2 кошелёк восстановлен из профиля
-                w.WriteByte((byte)((1 << 0) | (1 << 1) | (player.WalletKnown ? 1 << 2 : 0)));
+                w.WriteByte((byte)((_options.SharedCar ? 0 : 3) | (player.WalletKnown ? 1 << 2 : 0)));
+                w.WriteByte(_day);
                 session.Send((byte)MsgType.Welcome, w.ToRawArray());
             }
 
@@ -251,6 +313,15 @@ namespace MscMp.Server
             // Keep the replay ordered with concurrent claims, releases and mounts.
             lock (_itemGate)
             {
+                foreach (string key in _stock.Keys) session.Send((byte)MsgType.Stock,StockPayload(key));
+                foreach (var state in _doors.Values)
+                    session.Send((byte)MsgType.Interaction, state);
+                foreach (var item in _products.Values)
+                    using (var w = new PacketWriter())
+                    {
+                        item.Write(w);
+                        session.Send((byte)MsgType.Product, w.ToRawArray());
+                    }
                 foreach (var state in _settled.Values)
                     session.Send((byte)state.Type, state.Body);
                 foreach (var kv in _world.SnapshotItems())
@@ -418,10 +489,87 @@ namespace MscMp.Server
                     return false;
                 files.Add(new SaveManager.SaveFile { Name = file.Name, Data = data });
             }
-            if (!CanUploadWorld(player) || !_saves.StoreAll(files)) return false;
+            if (!CanUploadWorld(player) || !_saves.StoreAll(files, CaptureNetwork())) return false;
             player.SaveUploaded = true;
             _saves.HostName = player.Name;
             return true;
+        }
+
+        // Committed with exactly the same world files. Never trust a client-supplied sidecar.
+        private byte[] CaptureNetwork()
+        {
+            lock (_itemGate)
+            using (var stream = new MemoryStream())
+            using (var writer = new BinaryWriter(stream))
+            {
+                writer.Write(_world.ClockMinutes);
+                writer.Write(_day);
+                void Save(MsgType type, byte[] body)
+                {
+                    writer.Write((byte)type);
+                    writer.Write(body.Length);
+                    writer.Write(body);
+                }
+                foreach (string key in _stock.Keys) Save(MsgType.Stock,StockPayload(key));
+                foreach (var door in _doors.Values) Save(MsgType.Interaction, door);
+                foreach (var item in _products.Values)
+                    using (var w = new PacketWriter())
+                    {
+                        item.Write(w);
+                        Save(MsgType.Product, w.ToRawArray());
+                    }
+                foreach (var state in _settled.Values) Save(state.Type,state.Body);
+                return stream.ToArray();
+            }
+        }
+
+        private void RestoreNetwork()
+        {
+            try
+            {
+                byte[] data = _saves.ReadNetworkState();
+                if (data == null) return;
+                using var stream = new MemoryStream(data);
+                using var reader = new BinaryReader(stream);
+                float clock = reader.ReadSingle();
+                byte day = reader.ReadByte();
+                if (!(clock >= 0 && clock < 1440) || day > 7) throw new InvalidDataException();
+                while (stream.Position < stream.Length)
+                {
+                    var type = (MsgType)reader.ReadByte();
+                    int size = reader.ReadInt32();
+                    if (size <= 0 || size > 4096 || size > stream.Length-stream.Position) throw new InvalidDataException();
+                    var body = reader.ReadBytes(size);
+                    using var r = new PacketReader(body,0,size);
+                    if (type == MsgType.Product)
+                    {
+                        var product=ProductState.Read(r);
+                        if (product == null || product.Kind.Length == 0) throw new InvalidDataException();
+                        _products[product.Key]=product;
+                    }
+                    else if (type == MsgType.Stock)
+                    {
+                        string key=r.ReadString();
+                        _stock[key]=r.ReadInt32();
+                    }
+                    else if (type == MsgType.Interaction)
+                    {
+                        var door=InteractionState.Read(r);
+                        if (door == null) throw new InvalidDataException();
+                        _doors[door.Key]=body;
+                    }
+                    else if (type == MsgType.ItemTransform || type == MsgType.ItemRelease)
+                        RememberItem(r.ReadString(),type,body);
+                    else throw new InvalidDataException();
+                }
+                _world.ClockMinutes=clock;
+                _day=day;
+            }
+            catch (Exception e)
+            {
+                _doors.Clear(); _products.Clear(); _settled.Clear(); _stock.Clear();
+                Log.Warn("Не прочитан сетевой снимок: "+e.Message);
+            }
         }
 
         // ---------- события мира ----------
@@ -485,13 +633,25 @@ namespace MscMp.Server
             if (player == null || player.Id != _world.ClockAuthorityId) return;
             float minutes = r.ReadSingle();
             if (!float.IsFinite(minutes) || minutes < 0 || minutes >= 1440) return;
+            if (r.Remaining > 0)
+            {
+                byte day = r.ReadByte();
+                if (day >= 1 && day <= 7) _day = day;
+                if (r.Remaining==21)
+                {
+                    var weather=WeatherState.Read(r);
+                    if (weather!=null) _weather=weather;
+                }
+            }
             _world.ClockMinutes = minutes;
             Broadcast((byte)MsgType.Clock, ClockPayload(minutes), -1);
         }
 
-        private static byte[] ClockPayload(float minutes)
+        private volatile byte _day;
+        private volatile WeatherState _weather;
+        private byte[] ClockPayload(float minutes)
         {
-            using (var w = new PacketWriter()) { w.WriteSingle(minutes); return w.ToRawArray(); }
+            using (var w = new PacketWriter()) { w.WriteSingle(minutes).WriteByte(_day); _weather?.Write(w); return w.ToRawArray(); }
         }
 
         private void OnSleepRequest(ClientSession session)
@@ -509,6 +669,7 @@ namespace MscMp.Server
         {
             // Утро. MSC: сон длится до ~07:00 следующего дня.
             if (!_world.TryWakeIfAllSleeping(7f * 60f)) return;
+            if (_day != 0) _day = (byte)(_day % 7 + 1);
             Broadcast((byte)MsgType.WakeUp, ClockPayload(_world.ClockMinutes), -1);
             Log.Info("Все спят — наступило утро (07:00).");
         }
@@ -620,7 +781,7 @@ namespace MscMp.Server
                 }
                 var body = w.ToRawArray();
                 // An installed part releases ownership without sending a pose.
-                if (hasPose)
+                if (hasPose && (!key.StartsWith("mp/", StringComparison.Ordinal) || _products.ContainsKey(key)))
                     RememberItem(key, MsgType.ItemRelease, body);
                 Broadcast((byte)MsgType.ItemRelease, body, player.Id);
             }
@@ -654,10 +815,16 @@ namespace MscMp.Server
         {
             var player = PlayerOf(session);
             if (player == null || player.Id != _world.NpcAuthorityId) return;
-            // Весь остальной payload — как есть, ретранслируем.
-            int rest = r.Remaining;
-            byte[] body = new byte[rest];
-            Buffer.BlockCopy(GetRemaining(r), 0, body, 0, rest);
+            if (r.Remaining < 1 || r.Remaining > 1+33*64) return;
+            var body=GetRemaining(r);
+            using var batch=new PacketReader(body,0,body.Length);
+            int count=batch.ReadByte();
+            if (batch.Remaining!=33*count) return;
+            for(int i=0;i<count;i++)
+            {
+                if (batch.ReadByte()>=64) return;
+                for(int k=0;k<8;k++) if (!float.IsFinite(batch.ReadSingle())) return;
+            }
             Broadcast((byte)MsgType.NpcBatch, body, player.Id);
         }
 
@@ -701,18 +868,37 @@ namespace MscMp.Server
                     switch (type)
                     {
                         case MsgType.UdpPlayerState:
-                            RelayUdp(owner, type, data);
+                            if (data.Length != 41 && data.Length != 46) break;
+                            using (var sr = new PacketReader(data, 5, data.Length - 5))
+                            {
+                                var s = PlayerNetState.Deserialize(sr);
+                                if (ValidPosition(s.Position) && InteractionState.Valid(s.Rotation) &&
+                                    s.Speed >= 0 && float.IsFinite(s.Speed) && s.Seat <= (byte)VehicleId.Count)
+                                    RelayUdp(owner, type, data);
+                            }
                             break;
                         case MsgType.UdpVehicleState:
                             // Состояние техники принимаем только от её владельца:
                             // запоздалые пакеты прошлого водителя дёргали машину.
-                            if (data.Length > 5 && _world.GetVehicleOwner(data[5]) == owner.Id)
-                                RelayUdp(owner, type, data);
+                            if ((data.Length != 65 && data.Length != 74) || _world.GetVehicleOwner(data[5]) != owner.Id) break;
+                            using (var vr = new PacketReader(data, 5, data.Length - 5))
+                            {
+                                var s = VehicleNetState.Deserialize(vr);
+                                if (ValidPosition(s.Position) && InteractionState.Valid(s.Rotation) &&
+                                    ValidPosition(s.Velocity) && ValidPosition(s.AngularVelocity) &&
+                                    float.IsFinite(s.Fuel) && Math.Abs(s.Steering)<=1 && s.Rpm>=0 && s.Rpm<=30000)
+                                    RelayUdp(owner,type,data);
+                            }
                             break;
                         case MsgType.UdpItemState:
                             using (var kr = new PacketReader(data, 5, data.Length - 5))
-                                if (_world.IsItemHolder(kr.ReadString(), owner.Id))
-                                    RelayUdp(owner, type, data);
+                            {
+                                string key = kr.ReadString();
+                                if ((kr.Remaining != 28 && kr.Remaining != 30) || !_world.IsItemHolder(key, owner.Id)) break;
+                                var pos = new NetVector3(kr.ReadSingle(), kr.ReadSingle(), kr.ReadSingle());
+                                var rot = new NetQuaternion(kr.ReadSingle(), kr.ReadSingle(), kr.ReadSingle(), kr.ReadSingle());
+                                if (ValidPosition(pos) && InteractionState.Valid(rot)) RelayUdp(owner, type, data);
+                            }
                             break;
                     }
                 }
@@ -729,6 +915,9 @@ namespace MscMp.Server
                 }
             }
         }
+
+        private static bool ValidPosition(NetVector3 p) =>
+            Math.Abs(p.X) < 10000 && Math.Abs(p.Y) < 10000 && Math.Abs(p.Z) < 10000;
 
         private void RelayUdp(ServerPlayer owner, MsgType type, byte[] data)
         {
@@ -748,21 +937,6 @@ namespace MscMp.Server
         }
 
         // ==================== часы ====================
-
-        private void ClockLoop()
-        {
-            // Раз в 5 секунд — синхронизация часов для всех (подстраховка рассинхрона).
-            while (_running)
-            {
-                Thread.Sleep(5000);
-                if (!_running) break;
-                try
-                {
-                    Broadcast((byte)MsgType.Clock, ClockPayload(_world.ClockMinutes), -1);
-                }
-                catch { }
-            }
-        }
 
         // ==================== утилиты ====================
 
