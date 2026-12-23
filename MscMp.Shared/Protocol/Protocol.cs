@@ -25,6 +25,9 @@ namespace MscMp.Shared
         SaveChunk = 22,     // S->C / C->S: индекс, данные
         SaveEnd = 23,       // C->S: подтверждение/завершение загрузки сейва на сервер
 
+        SaveResult = 24,    // S->C: bool stored, string message
+        SaveError = 25,     // S->C: не удалось прочитать мир
+
         // ---- TCP: состояние ----
         Chat = 30,          // обе стороны: текст
         Vitals = 31,        // C->S свои виталсы; S->C виталсы других
@@ -61,9 +64,22 @@ namespace MscMp.Shared
         Passenger = 2,
     }
 
+    public static class WorldFiles
+    {
+        public const string Main = "defaultES2File.txt";
+        public const int Limit = 64 * 1024 * 1024;
+        public static readonly System.Collections.ObjectModel.ReadOnlyCollection<string> Names =
+            Array.AsReadOnly(new[] { Main, "items.txt", "graveyard.txt", "trophies.txt" });
+
+        public static bool Valid(string name, int size)
+        {
+            return Names.Contains(name) && size >= 0 && size <= Limit && (name != Main || size > 0);
+        }
+    }
+
     public static class Protocol
     {
-        public const int Version = 2;
+        public const int Version = 3;
         /// <summary>Сетевой идентификатор второй сатсумы (первая — 0).</summary>
         public const int Satsuma2VehicleId = 1;
 

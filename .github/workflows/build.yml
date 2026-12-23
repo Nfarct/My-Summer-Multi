@@ -11,6 +11,15 @@ env:
   IMAGE: ghcr.io/${{ github.repository_owner }}/mscmp-server
 
 jobs:
+  regression:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+      - run: dotnet run --project checks/Review.csproj -c Release
+
   # Сборка сервера и тест-клиента (без игры — клиент-мод собирается только
   # на машине с игрой, т.к. требует её сборки).
   build:
@@ -37,11 +46,11 @@ jobs:
           trap 'kill $server_pid 2>/dev/null || true' EXIT
           sleep 4
           dotnet run --project MscMp.TestClient -c Release --no-build -- \
-            --tcp-port 17777 --udp-port 17778 --name Alice --password smoke --duration 6 &
+            --tcp-port 17777 --udp-port 17778 --name Alice --password smoke --require-peer --duration 6 &
           alice_pid=$!
           sleep 2
           dotnet run --project MscMp.TestClient -c Release --no-build -- \
-            --tcp-port 17777 --udp-port 17778 --name Bob --password smoke --duration 4
+            --tcp-port 17777 --udp-port 17778 --name Bob --password smoke --require-peer --duration 4
           wait $alice_pid
 
       - name: Publish server
@@ -58,7 +67,7 @@ jobs:
   docker:
     runs-on: ubuntu-latest
     if: github.event_name == 'push'
-    needs: build
+    needs: [build, regression]
     permissions:
       contents: read
       packages: write

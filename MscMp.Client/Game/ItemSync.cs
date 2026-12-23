@@ -23,6 +23,7 @@ namespace MscMp.Client.Game
 
         private readonly MpConnection _conn;
         private readonly List<ItemEntry> _items = new List<ItemEntry>();
+        private readonly Dictionary<string, int> _holders = new Dictionary<string, int>();
         private float _sendTimer;
 
         public ItemSync(MpConnection conn)
@@ -34,6 +35,7 @@ namespace MscMp.Client.Game
         /// (раньше он очищался, и после переподключения без перезагрузки синхронизация предметов пропадала).</summary>
         public void Reset()
         {
+            _holders.Clear();
             foreach (var e in _items) { e.Holder = -1; e.ClaimPending = false; }
         }
 
@@ -49,7 +51,8 @@ namespace MscMp.Client.Game
             if (go == null) return;
             foreach (var e in _items)
                 if (e.Key == key) { e.Object = go; return; }
-            _items.Add(new ItemEntry { Key = key, Object = go });
+            int holder;
+            _items.Add(new ItemEntry { Key = key, Object = go, Holder = _holders.TryGetValue(key, out holder) ? holder : -1 });
         }
 
         /// <summary>Регистрация всех дублированных запчастей PartsDoubler.</summary>
@@ -57,6 +60,7 @@ namespace MscMp.Client.Game
         {
             // Ключи берём из PartsDoubler: одинаковые на всех клиентах и уникальные
             // (по имени объекта ключи совпадали у одноимённых запчастей).
+            foreach (var kv in PartsDoubler.Originals) Register(kv.Value, kv.Key);
             foreach (var kv in PartsDoubler.Clones)
                 Register(kv.Value, kv.Key);
         }
@@ -75,18 +79,22 @@ namespace MscMp.Client.Game
         /// <summary>ItemHeld от сервера: кто держит предмет (-1 = освобождён).</summary>
         public void HandleRemoteClaim(string key, int remotePlayerId)
         {
+            _holders[key] = remotePlayerId;
             foreach (var e in _items)
                 if (e.Key == key) e.Holder = remotePlayerId;
         }
 
         public void HandleRemoteRelease(string key)
         {
+            _holders.Remove(key);
             foreach (var e in _items)
                 if (e.Key == key) e.Holder = -1;
         }
 
-        public void HandleRemoteTransform(string key, Vector3 pos, Quaternion rot)
+        public void HandleRemoteTransform(string key, Vector3 pos, Quaternion rot, int owner = -1)
         {
+            int holder;
+            if (owner >= 0 && (!_holders.TryGetValue(key, out holder) || holder != owner)) return;
             foreach (var e in _items)
             {
                 if (e.Key != key || e.Object == null) continue;

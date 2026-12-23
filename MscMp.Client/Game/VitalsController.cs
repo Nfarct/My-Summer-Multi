@@ -16,7 +16,14 @@ namespace MscMp.Client.Game
         private float _sendTimer;
         private VitalsState _lastSent;
 
-        public VitalsState RemoteVitals { get; private set; }
+        private VitalsState? _own;
+
+        public void Reset()
+        {
+            _own = null;
+            _lastSent = default(VitalsState);
+            _sendTimer = 0f;
+        }
 
         public VitalsController(MpConnection conn)
         {
@@ -27,6 +34,11 @@ namespace MscMp.Client.Game
         {
             if (!_conn.IsConnected || !GameAccess.VitalsFound) return;
 
+            if (_own.HasValue)
+            {
+                ForceOwn(_own.Value);
+                _own = null;
+            }
             _sendTimer -= dt;
             if (_sendTimer > 0f) return;
             _sendTimer = 1f;
@@ -47,11 +59,7 @@ namespace MscMp.Client.Game
             }
         }
 
-        /// <summary>Виталсы другого игрока (для поведения его аватара).</summary>
-        public void HandleRemote(VitalsState v)
-        {
-            RemoteVitals = v;
-        }
+        public void Restore(VitalsState v) { _own = v; }
 
         /// <summary>Принудительно выставить свои виталсы (после рестарта/подключения).</summary>
         public void ForceOwn(VitalsState v)

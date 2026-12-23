@@ -93,7 +93,10 @@ namespace MscMp.Client.Net
         {
             Disconnect();
 
-            _tcp = new TcpClient { NoDelay = true };
+            if (tcpPort < 1 || tcpPort > 65535) throw new ArgumentOutOfRangeException("tcpPort");
+            if (udpPort < 1 || udpPort > 65535) throw new ArgumentOutOfRangeException("udpPort");
+            // GameServer listens on IPv4. Use the same family for TCP and UDP.
+            _tcp = new TcpClient(AddressFamily.InterNetwork) { NoDelay = true };
             _udpPort = udpPort;
             _helloName = name;
             _helloPassword = password ?? string.Empty;
@@ -102,7 +105,8 @@ namespace MscMp.Client.Net
             _welcomeDeadline = DateTime.UtcNow.AddSeconds(30);
             HandshakeStatus = "Соединяюсь с " + host + ":" + tcpPort + "…";
             _running = true;
-            _connectResult = _tcp.BeginConnect(host, tcpPort, null, null);
+            try { _connectResult = _tcp.BeginConnect(host, tcpPort, null, null); }
+            catch { Disconnect(); throw; }
         }
 
         private void PumpConnect()
@@ -122,9 +126,9 @@ namespace MscMp.Client.Net
                 HandshakeStatus = "TCP подключён. Ожидаю ответ сервера…";
 
                 var udp = new UdpClient(0);
+                _udp = udp;
                 DisableUdpConnReset(udp);
                 udp.Connect(((IPEndPoint)_tcp.Client.RemoteEndPoint).Address, _udpPort);
-                _udp = udp;
                 _udpThread = new Thread(() => UdpLoop(udp)) { IsBackground = true, Name = "mscmp-udp" };
                 _udpThread.Start();
 
@@ -303,6 +307,7 @@ namespace MscMp.Client.Net
                     var type = (MsgType)data[4];
                     Post(() =>
                     {
+                        if (_udp != udp) return;
                         using (var r = new PacketReader(data, 5, data.Length - 5))
                             if (OnMessage != null) OnMessage(type, r);
                     });
@@ -315,7 +320,22 @@ namespace MscMp.Client.Net
 
         public void SendTcp(MsgType type, Action<PacketWriter> fill)
         {
+            SendFrame(_stream, type, fill);
+        }
+
+        // Retain the original stream for the entire upload, even across a reconnect.
+        internal Action<MsgType, Action<PacketWriter>> CaptureSender()
+        {
             var stream = _stream;
+            return (type, fill) =>
+            {
+                if (stream == null || stream != _stream) throw new IOException("Сеанс завершён");
+                SendFrame(stream, type, fill, true);
+            };
+        }
+
+        private void SendFrame(NetworkStream stream, MsgType type, Action<PacketWriter> fill, bool upload = false)
+        {
             if (stream == null) return;
             try
             {
@@ -332,6 +352,11 @@ namespace MscMp.Client.Net
             catch (Exception e)
             {
                 // Разрыв увидит PumpTcp; здесь только не теряем Hello молча.
+                if (upload)
+                {
+                    Post(() => { if (_stream == stream) Fail(e.Message); });
+                    throw;
+                }
                 if (type == MsgType.Hello) Fail(e.Message);
             }
         }

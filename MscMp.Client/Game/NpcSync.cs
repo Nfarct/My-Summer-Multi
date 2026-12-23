@@ -21,7 +21,7 @@ namespace MscMp.Client.Game
         };
 
         private readonly MpConnection _conn;
-        private readonly List<Transform> _npcs = new List<Transform>();
+        private readonly Transform[] _npcs = new Transform[NpcNames.Length];
         private readonly Dictionary<int, NpcSnapshot> _remote = new Dictionary<int, NpcSnapshot>();
 
         private struct NpcSnapshot
@@ -32,7 +32,7 @@ namespace MscMp.Client.Game
         }
 
         private float _sendTimer;
-        private bool _scanned;
+        private float _scanTimer;
 
         public NpcSync(MpConnection conn)
         {
@@ -43,28 +43,29 @@ namespace MscMp.Client.Game
 
         public void Reset()
         {
-            _npcs.Clear();
+            Array.Clear(_npcs, 0, _npcs.Length);
             _remote.Clear();
-            _scanned = false;
+            _scanTimer = 0f;
         }
 
-        private void Scan()
+        private void Scan(float dt)
         {
-            if (_scanned) return;
-            if (GameAccess.Player == null) return; // повторим, когда сцена загрузится
-            _scanned = true;
-            foreach (var name in NpcNames)
+            _scanTimer -= dt;
+            if (_scanTimer > 0f || GameAccess.Player == null) return;
+            _scanTimer = 2f;
+            // Wire IDs are fixed slots, independent of which objects are active in this scene.
+            for (int i = 0; i < NpcNames.Length; i++)
             {
-                var go = GameObject.Find(name);
-                if (go != null && go.transform != GameAccess.Player.transform)
-                    _npcs.Add(go.transform);
+                if (_npcs[i] != null) continue;
+                var go = GameObject.Find(NpcNames[i]);
+                if (go != null && go != GameAccess.Player) _npcs[i] = go.transform;
             }
         }
 
         public void Update(float dt)
         {
             if (!_conn.IsConnected) return;
-            Scan();
+            Scan(dt);
 
             if (_conn.IsNpcAuthority)
             {
@@ -80,7 +81,7 @@ namespace MscMp.Client.Game
                 _conn.SendTcp(MsgType.NpcBatch, w =>
                 {
                     w.WriteByte((byte)alive);
-                    for (int i = 0; i < _npcs.Count; i++)
+                    for (int i = 0; i < _npcs.Length; i++)
                     {
                         var npc = _npcs[i];
                         if (npc == null) continue;
@@ -94,7 +95,7 @@ namespace MscMp.Client.Game
             else
             {
                 // Применяем удалённые состояния
-                for (int i = 0; i < _npcs.Count; i++)
+                for (int i = 0; i < _npcs.Length; i++)
                 {
                     if (_npcs[i] == null) continue;
                     NpcSnapshot s;
@@ -108,6 +109,7 @@ namespace MscMp.Client.Game
         /// <summary>NpcBatch от authority (через сервер, без ownerId в TCP relay).</summary>
         public void HandleBatch(PacketReader r)
         {
+            _remote.Clear();
             byte count = r.ReadByte();
             for (int i = 0; i < count && r.Remaining >= 33; i++)
             {

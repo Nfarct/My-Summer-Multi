@@ -1,0 +1,18 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <StartupObject>Review</StartupObject>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <Nullable>disable</Nullable>
+    <RepoRoot Condition="'$(RepoRoot)' == ''">..</RepoRoot>
+  </PropertyGroup>
+  <ItemGroup>
+
+    <Compile Include="$(RepoRoot)/MscMp.Shared/Protocol/*.cs;$(RepoRoot)/MscMp.Shared/State/*.cs" />
+    <Compile Include="$(RepoRoot)/MscMp.Server/*.cs" />
+    <Compile Include="$(RepoRoot)/MscMp.Client/MscMpClient.cs;$(RepoRoot)/MscMp.Client/Save/*.cs" />
+    <Compile Include="$(RepoRoot)/MscMp.Client/Net/MpConnection.cs;$(RepoRoot)/MscMp.Client/Net/RemotePlayerManager.cs" />
+    <Compile Include="$(RepoRoot)/MscMp.Client/Game/ItemSync.cs;$(RepoRoot)/MscMp.Client/Game/VehicleSync.cs;$(RepoRoot)/MscMp.Client/Game/PassengerController.cs;$(RepoRoot)/MscMp.Client/Game/ClockSync.cs;$(RepoRoot)/MscMp.Client/Game/NpcSync.cs;$(RepoRoot)/MscMp.Client/Game/VitalsController.cs;$(RepoRoot)/MscMp.Client/Game/WalletController.cs" />
+  </ItemGroup>
+</Project>

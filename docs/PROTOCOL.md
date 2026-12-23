@@ -1,4 +1,4 @@
-# Протокол (v2)
+# Протокол (v3)
 
 Все пакеты: little-endian. Строки — UTF-8 с префиксом int32 длины.
 Типы — в `MscMp.Shared/Protocol/Protocol.cs` (`MsgType`), сериализация — в `PacketIO.cs`.
@@ -23,7 +23,7 @@ UDP сервер→клиент: `[uint32 0][byte msgType][int32 ownerId][payloa
 | Направление | Тип | Payload |
 |---|---|---|
 | S→C | PlayerJoined | int32 id, string name, int32 slot |
-| S→C | PlayerLeft | int32 id |
+| S→C | PlayerLeft | int32 id, int32 clockAuthorityId, int32 npcAuthorityId |
 | C→S | Vitals | 6×float (Fatigue, Stress, Hunger, Thirst, Urine, Dirtiness) |
 | S→C | Vitals | int32 playerId + 6×float |
 | обе | Chat | (S→C: int32 playerId +) string text (≤300) |
@@ -46,7 +46,7 @@ UDP сервер→клиент: `[uint32 0][byte msgType][int32 ownerId][payloa
 | Направление | Тип | Payload |
 |---|---|---|
 | C→S | EnterVehicle | int32 vehicleId, byte seat (1=водитель, 2=пассажир) |
-| S→C | EnterVehicle | int32 vehicleId, int32 playerId, byte seat |
+| S→C | EnterVehicle | int32 vehicleId, int32 driverId, byte seat, bool accepted |
 | C→S | ExitVehicle | int32 vehicleId |
 | S→C | ExitVehicle | int32 vehicleId, int32 playerId |
 | S→C | VehicleOwnership | int32 vehicleId, int32 playerId (-1 = свободна) |
@@ -63,11 +63,20 @@ UDP сервер→клиент: `[uint32 0][byte msgType][int32 ownerId][payloa
 | Направление | Тип | Payload |
 |---|---|---|
 | C→S | SaveRequest | — |
-| S→C | SaveBegin | int32 fileIndex, int32 fileCount, string name, int32 size, 32×byte sha256 |
+| S→C | SaveBegin | int32 fileIndex, int32 fileCount, string name, int32 size, int32 hashLength=32, 32×byte sha256 |
 | S→C | SaveChunk | int32 fileIndex, byte[] data (≤64 КБ) |
 | S→C | SaveEnd | int32 fileIndex (-1 = все файлы переданы) |
+| S→C | SaveResult | bool stored, string message — результат записи после аплоада |
+| S→C | SaveError | string message — ошибка чтения мира, загрузка отменена |
 
-Аплоад C→S зеркален (SaveBegin/SaveChunk/SaveEnd).
+Аплоад C→S зеркален (SaveBegin/SaveChunk/SaveEnd). Каждый непустой снимок содержит
+`defaultES2File.txt` и до трёх дополнительных файлов из `WorldFiles.Names`. Отсутствие
+дополнительного файла означает его удаление из активной локальной копии после резервирования.
+Пустой мир сервер обозначает одиночным SaveEnd. После ошибки установки аплоад запрещён.
+
+После EnterVehicle пассажир ждёт подтверждения, водитель сохраняет владение.
+Для NPC закреплены ID 0 Teimo, 1 Police, 2 Suski, 3 Tohvakka, 4 ChurchGrandma.
+Отсутствующий персонаж пропускается без перенумерации. Пакеты v2 с v3 несовместимы.
 
 ## UDP-состояния (частые)
 

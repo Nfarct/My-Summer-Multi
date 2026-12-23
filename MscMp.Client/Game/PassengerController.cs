@@ -1,6 +1,5 @@
 using System;
 using UnityEngine;
-using MscMp.Client.Net;
 using MscMp.Shared;
 
 namespace MscMp.Client.Game
@@ -13,18 +12,15 @@ namespace MscMp.Client.Game
     /// </summary>
     public sealed class PassengerController
     {
-        private readonly MpConnection _conn;
         private readonly VehicleSync _vehicles;
-        private readonly RemotePlayerManager _remotes;
+        private int _pending = -1;
 
         private Transform _preParent;
         private int _seatVehicle = -1;
 
-        public PassengerController(MpConnection conn, VehicleSync vehicles, RemotePlayerManager remotes)
+        public PassengerController(VehicleSync vehicles)
         {
-            _conn = conn;
             _vehicles = vehicles;
-            _remotes = remotes;
         }
 
         public bool IsPassenger { get { return _seatVehicle >= 0; } }
@@ -34,7 +30,7 @@ namespace MscMp.Client.Game
         public int GetOffer()
         {
             var player = GameAccess.Player;
-            if (player == null || IsPassenger) return -1;
+            if (player == null || IsPassenger || _pending >= 0 || _vehicles.LocalVehicleId >= 0) return -1;
 
             Vector3 pos = player.transform.position;
             int best = -1;
@@ -57,26 +53,38 @@ namespace MscMp.Client.Game
 
         private bool IsRemoteDriven(int vehicleId)
         {
-            // техника не наша и не «свободна» (есть чужой владелец)
-            if (_vehicles.IsOwnedByUs(vehicleId)) return false;
-            // считаем владельцем удалённого — реальный чек по EnterVehicle relay
-            return _remotes.IsVehicleDrivenByRemote(vehicleId);
+            return _vehicles.Driver(vehicleId) >= 0 && !_vehicles.IsOwnedByUs(vehicleId);
         }
 
         public void EnterAsPassenger(int vehicleId)
         {
-            if (IsPassenger) return;
-            var player = GameAccess.Player;
-            if (player == null) return;
-
-            _preParent = player.transform.parent;
-            _seatVehicle = vehicleId;
-
+            if (IsPassenger || _pending >= 0 || GameAccess.Player == null || !IsRemoteDriven(vehicleId)) return;
+            _pending = vehicleId;
             _vehicles.NotifyEnter(vehicleId, SeatKind.Passenger);
+        }
+
+        public void Confirm(int id, bool accepted)
+        {
+            if (id != _pending) return;
+            _pending = -1;
+            var player = GameAccess.Player;
+            if (!accepted || player == null || !IsRemoteDriven(id))
+            {
+                _vehicles.CancelSeat(id);
+                if (accepted) _vehicles.NotifyExit(id);
+                return;
+            }
+            _preParent = player.transform.parent;
+            _seatVehicle = id;
         }
 
         public void Exit()
         {
+            if (_pending >= 0)
+            {
+                _vehicles.NotifyExit(_pending);
+                _pending = -1;
+            }
             if (!IsPassenger) return;
             var player = GameAccess.Player;
             if (player != null)
@@ -95,7 +103,7 @@ namespace MscMp.Client.Game
             if (player == null) return;
 
             Vector3 seat;
-            if (!SeatData.GetPassengerSeat(_seatVehicle, out seat))
+            if (!IsRemoteDriven(_seatVehicle) || !SeatData.GetPassengerSeat(_seatVehicle, out seat))
             {
                 Exit();
                 return;
