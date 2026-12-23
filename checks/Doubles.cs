@@ -21,10 +21,12 @@ namespace UnityEngine
     {
         public float x, y, z, w;
         public Quaternion(float x, float y, float z, float w) { this.x = x; this.y = y; this.z = z; this.w = w; }
+        public static Quaternion Euler(float x,float y,float z) => new Quaternion(x,y,z,1);
         public static Quaternion Slerp(Quaternion a, Quaternion b, float t) => b;
     }
     public static class Mathf
     {
+        public static float Sin(float x) => MathF.Sin(x);
         public static float Clamp01(float x) => Math.Clamp(x, 0, 1);
         public static float Max(float x, float y) => Math.Max(x, y);
         public static float Abs(float x) => Math.Abs(x);
@@ -36,6 +38,12 @@ namespace UnityEngine
         public Quaternion rotation;
         public GameObject gameObject;
         public Transform parent, root;
+        public Vector3 localScale, localPosition;
+        public Quaternion localRotation;
+        public Dictionary<string, Transform> Children = new();
+        public int childCount => Children.Count;
+        public Transform GetChild(int i) => new List<Transform>(Children.Values)[i];
+        public Transform Find(string path) => Children.GetValueOrDefault(path);
         public void SetParent(Transform t, bool keep) { parent = t; }
         public bool IsChildOf(Transform t) => parent == t;
     }
@@ -55,14 +63,23 @@ namespace UnityEngine
         public Transform transform = new();
         public string name;
         public GameObject(string n = "") { name = n; transform.gameObject = this; }
-        public T GetComponent<T>() => default;
+        public bool activeSelf = true;
+        public bool activeInHierarchy => activeSelf;
+        public Rigidbody Body;
+        public static GameObject CreatePrimitive(PrimitiveType type) => new GameObject("Marker");
+        public T GetComponent<T>() => typeof(T) == typeof(Rigidbody) ? (T)(object)Body : typeof(T) == typeof(Collider) ? (T)(object)new Collider() : default;
         public T[] GetComponentsInChildren<T>(bool all) => Array.Empty<T>();
         public T AddComponent<T>() where T : new() => new T();
-        public void SetActive(bool a) { }
+        public void SetActive(bool a) { activeSelf = a; }
     }
     public class Object
     {
-        public static GameObject Instantiate(GameObject x) => new GameObject();
+        public static GameObject LastSource, LastClone;
+        public static GameObject Instantiate(GameObject x)
+        {
+            LastSource = x;
+            return LastClone = new GameObject();
+        }
         public static void Destroy(object x) { }
         public static void DontDestroyOnLoad(object x) { }
     }
@@ -71,6 +88,13 @@ namespace UnityEngine
     public class Camera : Behaviour { }
     public class AudioListener : Behaviour { }
     public class Collider : Behaviour { }
+    public enum PrimitiveType { Capsule }
+    public class Animation : Behaviour
+    {
+        public object GetClip(string name) => null;
+        public void CrossFade(string name, float fade) { }
+    }
+    public class SkinnedMeshRenderer { public bool enabled; public GameObject gameObject; }
     public class Animator : Behaviour { public void SetBool(string p, bool v) { } public void SetFloat(string p, float v) { } }
     public enum KeyCode { Return, F, F5, F4, Escape, KeypadEnter, T }
     public static class Debug { public static void Log(string s) { } }
@@ -140,6 +164,24 @@ namespace MscMp.Client.Game
         public static void Scan() { }
     }
     public static class SeatData { public static bool GetPassengerSeat(int id, out Vector3 p) { p = default; return true; } }
+    internal class PartMount
+    {
+        public bool Dirty => false;
+        public bool Installed => false;
+        public void Poll() { }
+        public void Apply(PacketReader reader) { }
+        public void Write(PacketWriter writer) { }
+        public static Dictionary<GameObject, PartMount> Scan(IEnumerable<GameObject> items) => new();
+    }
+    internal static class PlayerEquipment
+    {
+        public static GameObject Held;
+        public static GameObject HeldObject() => Held;
+        public static void Bind() { }
+        public static byte ToolCode() => 0;
+        public static void Poll() { }
+        public static GameObject ShowTool(Transform hand, int id) => null;
+    }
     public static class GameAccess
     {
         public static GameObject Player;

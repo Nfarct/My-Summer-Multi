@@ -110,6 +110,7 @@ namespace MscMp.Client
 
             VehicleRegistry.Scan();
             _items.Clear();
+            PlayerEquipment.Bind();
             _npcs.Reset();
             _remotes.OnSceneReload();
             _vehicles.OnSceneReload();
@@ -136,7 +137,7 @@ namespace MscMp.Client
                     LogLine("Вторая сатсума создана.");
                 if (_conn.HasFeature(1))
                     PartsDoubler.Run();
-                _items.RegisterDoubledParts();
+                _items.RegisterScene();
             }
             catch (Exception e)
             {
@@ -312,6 +313,7 @@ namespace MscMp.Client
             }
 
             // Шлём своё состояние
+            PlayerEquipment.Poll();
             _stateTimer -= dt;
             if (_stateTimer <= 0f)
             {
@@ -402,6 +404,8 @@ namespace MscMp.Client
                 player.transform.rotation.x, player.transform.rotation.y,
                 player.transform.rotation.z, player.transform.rotation.w);
             st.Speed = new Vector3(vel.x, 0, vel.z).magnitude;
+            st.AnimationId = PlayerEquipment.ToolCode();
+            if (st.AnimationId != 0 || PlayerEquipment.HeldObject() != null) flags |= PlayerFlags.Carrying;
             st.Flags = flags;
             st.Sequence = _seq++;
 
@@ -622,7 +626,8 @@ namespace MscMp.Client
                     string key = r.ReadString();
                     var p = new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
                     var q = new Quaternion(r.ReadSingle(), r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
-                    _items.HandleRemoteTransform(key, p, q);
+                    if (r.Remaining > 0) _items.HandleMount(key, r);
+                    else _items.HandleRemoteTransform(key, p, q);
                     break;
                 }
 

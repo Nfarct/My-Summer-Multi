@@ -1,4 +1,3 @@
-using System;
 using System.Collections.Generic;
 using UnityEngine;
 using MscMp.Shared;
@@ -6,165 +5,244 @@ using MscMp.Client.Net;
 
 namespace MscMp.Client.Game
 {
-    /// <summary>
-    /// Синхронизация предметов «на земле». Кто держит предмет — владеет его
-    /// трансформом; остальные повторяют. Ключ предмета — путь имени объекта,
-    /// устойчивый между клиентами (имя + позиция при старте).
-    /// </summary>
+    /// <summary>Предметы мира. Сервер подтверждает захват, поза идёт по UDP, отпускание по TCP.</summary>
     public sealed class ItemSync
     {
-        public sealed class ItemEntry
+        private sealed class ItemEntry
         {
             public string Key;
             public GameObject Object;
-            public int Holder = -1;   // -1 = никто, -2 = отказ сервера, иначе playerId
-            public bool ClaimPending; // ждём ответ сервера на ItemClaim
+            public int Holder = -1;
+            public bool ClaimPending, Denied;
+            public Rigidbody Frozen;
+            public PartMount Mount;
+            public float DropTime = -1f;
         }
 
         private readonly MpConnection _conn;
-        private readonly List<ItemEntry> _items = new List<ItemEntry>();
+        private readonly Dictionary<string, ItemEntry> _items = new Dictionary<string, ItemEntry>();
+        // Подтверждение может прийти ещё в меню, когда предметов нет.
         private readonly Dictionary<string, int> _holders = new Dictionary<string, int>();
         private float _sendTimer;
 
-        public ItemSync(MpConnection conn)
+        public ItemSync(MpConnection conn) { _conn = conn; }
+
+        private static void Thaw(ItemEntry item)
         {
-            _conn = conn;
+            if (item.Frozen != null) item.Frozen.isKinematic = false;
+            item.Frozen = null;
         }
 
-        /// <summary>Разрыв соединения: держатели сбрасываются, но реестр предметов сцены сохраняется
-        /// (раньше он очищался, и после переподключения без перезагрузки синхронизация предметов пропадала).</summary>
         public void Reset()
         {
             _holders.Clear();
-            foreach (var e in _items) { e.Holder = -1; e.ClaimPending = false; }
+            _sendTimer = 0;
+            foreach (var e in _items.Values)
+            {
+                Thaw(e);
+                e.Holder = -1;
+                e.DropTime = -1f;
+                e.ClaimPending = e.Denied = false;
+            }
         }
 
-        /// <summary>Новая сцена — старые объекты уничтожены.</summary>
         public void Clear()
         {
+            foreach (var e in _items.Values)
+            {
+                Thaw(e);
+                if (_conn.IsConnected && (e.Holder == _conn.PlayerId || e.ClaimPending))
+                    Release(e);
+            }
             _items.Clear();
+            _sendTimer = 0;
         }
 
-        /// <summary>Зарегистрировать предмет (дубли запчастей, важные объекты).</summary>
         public void Register(GameObject go, string key)
         {
             if (go == null) return;
-            foreach (var e in _items)
-                if (e.Key == key) { e.Object = go; return; }
+            ItemEntry existing;
+            if (_items.TryGetValue(key, out existing))
+            {
+                if (existing.Object != go) { Thaw(existing); existing.Object = go; }
+                return;
+            }
             int holder;
-            _items.Add(new ItemEntry { Key = key, Object = go, Holder = _holders.TryGetValue(key, out holder) ? holder : -1 });
+            _items.Add(key, new ItemEntry { Key = key, Object = go,
+                Holder = _holders.TryGetValue(key, out holder) ? holder : -1 });
         }
 
-        /// <summary>Регистрация всех дублированных запчастей PartsDoubler.</summary>
-        public void RegisterDoubledParts()
+        // Имена могут повторяться (топоры, вёдра). Нумеруем только одноимённых соседей.
+        // Внутренние детали предметов (болты, крышки, шарниры) отдельно не перемещаем.
+        private void RegisterChildren(Transform parent, string prefix, bool groups)
         {
-            // Ключи берём из PartsDoubler: одинаковые на всех клиентах и уникальные
-            // (по имени объекта ключи совпадали у одноимённых запчастей).
+            var counts = new Dictionary<string, int>();
+            for (int i = 0; i < parent.childCount; i++)
+            {
+                var child = parent.GetChild(i);
+                var go = child.gameObject;
+                int index;
+                counts.TryGetValue(go.name, out index);
+                counts[go.name] = index + 1;
+                string key = prefix + go.name + "#" + index;
+                if (go.GetComponent<Rigidbody>() != null) Register(go, key);
+                else if (groups) RegisterChildren(child, key + "/", false);
+            }
+        }
+
+        public void RegisterScene()
+        {
+            var items = GameObject.Find("ITEMS");
+            if (items != null) RegisterChildren(items.transform, "items/", true);
             foreach (var kv in PartsDoubler.Originals) Register(kv.Value, kv.Key);
-            foreach (var kv in PartsDoubler.Clones)
-                Register(kv.Value, kv.Key);
+            foreach (var kv in PartsDoubler.Clones) Register(kv.Value, kv.Key);
+            if (PartsDoubler.Originals.Count == 0)
+            {
+                var parts = GameObject.Find("CARPARTS");
+                if (parts != null) RegisterChildren(parts.transform, "parts/", true);
+            }
+            MscMpClient.LogLine("Предметов для синхронизации: " + _items.Count);
+            var objects = new List<GameObject>();
+            foreach (var e in _items.Values) if (e.Object != null) objects.Add(e.Object);
+            var mounts = PartMount.Scan(objects);
+            foreach (var e in _items.Values)
+                if (e.Object != null) mounts.TryGetValue(e.Object, out e.Mount);
         }
 
         public void HandleClaim(string key, bool ok, int myPlayerId)
         {
-            foreach (var e in _items)
-            {
-                if (e.Key != key) continue;
-                e.ClaimPending = false;
-                if (ok) e.Holder = myPlayerId;
-                else if (e.Holder == myPlayerId || e.Holder == -1) e.Holder = -2;
-            }
+            ItemEntry e;
+            if (!_items.TryGetValue(key, out e) || !e.ClaimPending) return;
+            e.ClaimPending = false;
+            e.Denied = !ok;
+            if (!ok) return;
+            Thaw(e);
+            e.Holder = myPlayerId;
+            e.DropTime = -1f;
+            _sendTimer = 0;
         }
 
-        /// <summary>ItemHeld от сервера: кто держит предмет (-1 = освобождён).</summary>
         public void HandleRemoteClaim(string key, int remotePlayerId)
         {
             _holders[key] = remotePlayerId;
-            foreach (var e in _items)
-                if (e.Key == key) e.Holder = remotePlayerId;
+            ItemEntry e;
+            if (_items.TryGetValue(key, out e)) e.Holder = remotePlayerId;
         }
 
         public void HandleRemoteRelease(string key)
         {
             _holders.Remove(key);
-            foreach (var e in _items)
-                if (e.Key == key) e.Holder = -1;
+            ItemEntry e;
+            if (!_items.TryGetValue(key, out e)) return;
+            Thaw(e);
+            e.Holder = -1;
+            e.Denied = false;
+        }
+
+        public void HandleMount(string key, PacketReader reader)
+        {
+            ItemEntry e;
+            if (!_items.TryGetValue(key, out e) || e.Mount == null || !_holders.ContainsKey(key)) return;
+            Thaw(e);
+            e.Mount.Apply(reader);
         }
 
         public void HandleRemoteTransform(string key, Vector3 pos, Quaternion rot, int owner = -1)
         {
             int holder;
             if (owner >= 0 && (!_holders.TryGetValue(key, out holder) || holder != owner)) return;
-            foreach (var e in _items)
+            ItemEntry e;
+            if (!_items.TryGetValue(key, out e) || e.Object == null || e.Holder == _conn.PlayerId) return;
+            if (e.Mount != null && e.Mount.Installed) return;
+            var rb = e.Object.GetComponent<Rigidbody>();
+            if (rb != null)
             {
-                if (e.Key != key || e.Object == null) continue;
-                if (e.Holder == _conn.PlayerId) continue; // мы держим — не трогаем
-                var rb = e.Object.GetComponent<Rigidbody>();
-                if (rb != null)
+                // Убираем локальное падение между пакетами, но не снимаем штатную
+                // фиксацию предметов, которые уже были кинематическими.
+                if (owner >= 0 && !rb.isKinematic)
                 {
-                    rb.MovePosition(pos);
-                    rb.MoveRotation(rot);
+                    rb.velocity = rb.angularVelocity = Vector3.zero;
+                    rb.isKinematic = true;
+                    e.Frozen = rb;
                 }
-                else
-                {
-                    e.Object.transform.position = pos;
-                    e.Object.transform.rotation = rot;
-                }
+                rb.position = pos;
+                rb.rotation = rot;
             }
+            else
+            {
+                e.Object.transform.position = pos;
+                e.Object.transform.rotation = rot;
+            }
+        }
+
+        private static void WritePose(PacketWriter w, ItemEntry e)
+        {
+            w.WriteString(e.Key);
+            if (e.Object == null) return;
+            var t = e.Object.transform;
+            var p = t.position;
+            var q = t.rotation;
+            w.WriteSingle(p.x).WriteSingle(p.y).WriteSingle(p.z);
+            w.WriteSingle(q.x).WriteSingle(q.y).WriteSingle(q.z).WriteSingle(q.w);
+        }
+
+        private void Release(ItemEntry e)
+        {
+            _conn.SendTcp(MsgType.ItemRelease, w =>
+            {
+                if (e.Mount != null && e.Mount.Installed) w.WriteString(e.Key);
+                else WritePose(w, e);
+            });
+            e.Holder = -1;
+            e.DropTime = -1f;
         }
 
         public void Update(float dt)
         {
             if (!_conn.IsConnected) return;
-
             _sendTimer -= dt;
-            if (_sendTimer > 0f) return;
-            _sendTimer = 1f / 10f;
+            if (_sendTimer > 0) return;
+            _sendTimer = 1f / 15f;
 
-            foreach (var e in _items)
+            var player = GameAccess.Player;
+            var hand = PlayerEquipment.HeldObject();
+            foreach (var e in _items.Values)
             {
-                if (e.Object == null) continue;
-
-                // Мы подняли предмет (родителем стал PLAYER)?
-                // Раньше Transform сравнивался с GameObject — всегда false, синхронизация не работала.
-                var player = GameAccess.Player;
-                bool heldByMe = player != null && e.Object.transform.root == player.transform;
-                if (!heldByMe && e.Holder == -2) e.Holder = -1; // отпустили после отказа
-                if (heldByMe && e.Holder != _conn.PlayerId)
+                var obj = e.Object;
+                if (obj != null && e.Mount != null) e.Mount.Poll();
+                bool changed = obj != null && e.Mount != null && e.Mount.Dirty;
+                bool held = obj != null && player != null &&
+                    (obj == hand || obj.transform.IsChildOf(player.transform) ||
+                     (hand != null && hand.transform.IsChildOf(obj.transform)));
+                if (!held) e.Denied = false;
+                if (e.Holder != _conn.PlayerId)
                 {
-                    // Ждём ответ сервера; при отказе (-2) не спамим запросами каждые 100 мс.
-                    if (e.ClaimPending || e.Holder == -2) continue;
-                    var key = e.Key;
-                    _conn.SendTcp(MsgType.ItemClaim, w => w.WriteString(key));
-                    e.ClaimPending = true;
+                    if ((changed || held) && !e.ClaimPending && !e.Denied && e.Holder < 0)
+                    {
+                        _conn.SendTcp(MsgType.ItemClaim, w => w.WriteString(e.Key));
+                        e.ClaimPending = true;
+                    }
                     continue;
                 }
 
-                // Мы владеем — шлём трансформ
-                if (e.Holder == _conn.PlayerId && heldByMe)
+                if (changed)
+                    _conn.SendTcp(MsgType.ItemTransform, w => { WritePose(w, e); e.Mount.Write(w); });
+                if (e.Mount != null && e.Mount.Installed) { Release(e); continue; }
+                if (held) e.DropTime = -1f;
+                else
                 {
-                    var p = e.Object.transform.position;
-                    var q = e.Object.transform.rotation;
-                    _conn.SendUdp(MsgType.UdpItemState, w =>
+                    // После броска передаём полёт до остановки, максимум две секунды.
+                    var rb = obj == null ? null : obj.GetComponent<Rigidbody>();
+                    if (e.DropTime < 0) e.DropTime = Time.time;
+                    if (rb == null || rb.isKinematic || !obj.activeInHierarchy ||
+                        Time.time - e.DropTime >= 2f ||
+                        (rb.velocity.magnitude < 0.1f && rb.angularVelocity.magnitude < 0.1f))
                     {
-                        w.WriteString(e.Key);
-                        w.WriteSingle(p.x).WriteSingle(p.y).WriteSingle(p.z);
-                        w.WriteSingle(q.x).WriteSingle(q.y).WriteSingle(q.z).WriteSingle(q.w);
-                    });
+                        Release(e);
+                        continue;
+                    }
                 }
-                // Мы владеем, но предмет выпал/отпущен
-                else if (e.Holder == _conn.PlayerId && !heldByMe)
-                {
-                    _conn.SendTcp(MsgType.ItemRelease, w =>
-                    {
-                        w.WriteString(e.Key);
-                        var p = e.Object.transform.position;
-                        var q = e.Object.transform.rotation;
-                        w.WriteSingle(p.x).WriteSingle(p.y).WriteSingle(p.z);
-                        w.WriteSingle(q.x).WriteSingle(q.y).WriteSingle(q.z).WriteSingle(q.w);
-                    });
-                    e.Holder = -1;
-                }
+                _conn.SendUdp(MsgType.UdpItemState, w => WritePose(w, e));
             }
         }
     }
