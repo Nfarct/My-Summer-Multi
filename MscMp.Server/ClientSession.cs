@@ -37,6 +37,17 @@ namespace MscMp.Server
             _readThread.Start();
         }
 
+        internal void StopReading()
+        {
+            try { _tcp.Close(); } catch (SocketException) { }
+            catch (ObjectDisposedException) { }
+        }
+
+        internal void WaitForExit()
+        {
+            if (_readThread != Thread.CurrentThread) _readThread.Join();
+        }
+
         private void ReadLoop()
         {
             try
@@ -69,7 +80,8 @@ namespace MscMp.Server
             }
             finally
             {
-                Close();
+                try { Close(); }
+                finally { _server.ReaderExited(this); }
             }
         }
 

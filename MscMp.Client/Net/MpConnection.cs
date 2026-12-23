@@ -203,7 +203,9 @@ namespace MscMp.Client.Net
                     int available = _tcp.Available;
                     if (available == 0)
                     {
-                        if (_tcp.Client.Poll(0, SelectMode.SelectRead))
+                        // Between Available and Poll a packet may arrive. Readability alone
+                        // means either data or EOF, so confirm the receive buffer is empty.
+                        if (_tcp.Client.Poll(0, SelectMode.SelectRead) && _tcp.Available == 0)
                             throw new IOException("TCP connection closed");
                         if (!IsConnected && DateTime.UtcNow > _welcomeDeadline)
                             throw new IOException("Welcome timeout (30 s)");

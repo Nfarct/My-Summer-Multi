@@ -285,6 +285,11 @@ namespace MscMp.Server
             }
         }
 
+        public bool HasItemHolder(string itemKey)
+        {
+            lock (_gate) return _itemHolders.ContainsKey(itemKey);
+        }
+
         public bool IsItemHolder(string itemKey, int playerId)
         {
             lock (_gate)

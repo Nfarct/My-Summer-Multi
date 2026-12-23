@@ -142,6 +142,66 @@ class Review
         a.OnMessage -= ack;
     }
 
+    static void CheckLateJoin(int tcp, int udp, MpConnection sender, MpConnection observer, WorldState world)
+    {
+        const string key = "items/spanner set(itemx)#0";
+        const string seat = "seat driver(Clone)_MP2#10";
+        void Mount(PacketWriter w)
+        {
+            w.WriteString(seat);
+            for (int i = 0; i < 7; i++) w.WriteSingle(i == 6 ? 1f : 0f);
+            w.WriteByte(1).WriteByte(2).WriteByte(1).WriteByte(3);
+        }
+        sender.SendTcp(MsgType.ItemClaim, w => w.WriteString(seat));
+        Await(() => world.IsItemHolder(seat, sender.PlayerId), sender, observer);
+        sender.SendTcp(MsgType.ItemTransform, Mount);
+        sender.SendTcp(MsgType.ItemRelease, w => w.WriteString(seat));
+        Await(() => !world.HasItemHolder(seat), sender, observer);
+        // An update from a non-holder must not replace the last settled position.
+        observer.SendTcp(MsgType.ItemRelease, w => {
+            w.WriteString(key).WriteSingle(99);
+            for (int i = 0; i < 6; i++) w.WriteSingle(0);
+        });
+        var late = new MscMpClient();
+        Call(late, "InitComponents");
+        var conn = Field<MpConnection>(late, "_conn");
+        try
+        {
+            conn.Connect("127.0.0.1", tcp, udp, "Late", "");
+            Await(() => conn.IsConnected && !Field<bool>(late, "_pendingSaveRequest"), sender, observer, conn);
+            var items = Field<ItemSync>(late, "_items");
+            var remote = new GameObject("spanner set(itemx)") { Body = new Rigidbody() };
+            // GameLoad clears references to the previous scene before registration.
+            items.Clear();
+            items.Register(remote, key);
+            items.Update(0.1f);
+            Check(remote.Body.position.x == 16 && !remote.Body.isKinematic,
+                "Поздний вход до сохранения восстанавливает последнюю позу после загрузки сцены");
+            remote.Body.position = new Vector3(18, 0, 0);
+            items.Update(0.1f);
+            Check(remote.Body.position.x == 18, "Повторный кадр не возвращает предмет к старой позиции");
+        }
+        finally { conn.Disconnect(); }
+        Await(() => world.PlayerCount == 2, sender, observer);
+
+        var raw = new MpConnection();
+        bool mounted = false;
+        raw.OnMessage += (type, r) =>
+        {
+            if (type != MsgType.ItemTransform || r.ReadString() != seat) return;
+            for (int i = 0; i < 7; i++) r.ReadSingle();
+            mounted = r.ReadByte() == 1 && r.ReadByte() == 2 && r.ReadByte() == 1 && r.ReadByte() == 3;
+        };
+        try
+        {
+            raw.Connect("127.0.0.1", tcp, udp, "Late", "");
+            Await(() => mounted, sender, observer, raw);
+            Check(!world.HasItemHolder(seat), "Стадия болта и вторая машина переданы без фиктивного захвата");
+        }
+        finally { raw.Disconnect(); }
+        Await(() => world.PlayerCount == 2, sender, observer);
+    }
+
     static int Main()
     {
         var dir = Path.Combine(Path.GetTempPath(), "mscmp-check-" + Guid.NewGuid().ToString("N"));
@@ -180,10 +240,41 @@ class Review
             a.SendUdp(MsgType.UdpPlayerState, w => w.WriteRaw(PlayerNetState.Create().SerializePayload()));
             Await(() => udpReceived, a, b);
             Check(udpReceived, "Состояние игрока прошло через UDP сервера");
+            // Frequent polling used to mistake newly arrived bytes for EOF.
+            int pongs = 0;
+            void OnPong(MsgType type, PacketReader reader)
+            {
+                if (type == MsgType.Pong && reader.ReadInt64() == pongs) pongs++;
+            }
+            a.OnMessage += OnPong;
+            var timer = Stopwatch.StartNew();
+            int sent = 0;
+            while (a.IsConnected && pongs < 512 && timer.ElapsedMilliseconds < 5000)
+            {
+                if (pongs == sent) a.SendTcp(MsgType.Ping, w => w.WriteInt64(sent++));
+                a.Pump();
+                Thread.Yield();
+            }
+            a.OnMessage -= OnPong;
+            Check(a.IsConnected && pongs == 512, "Ответы TCP при частом опросе не разрывают соединение");
+
+            bool dead = false;
+            void OnDeath(MsgType type, PacketReader reader)
+            {
+                if (type == MsgType.Death && reader.ReadInt32() == b.PlayerId) dead = reader.ReadBool();
+            }
+            a.OnMessage += OnDeath;
+            b.SendTcp(MsgType.Death, w => w.WriteBool(true));
+            Await(() => dead, a, b);
+            b.SendTcp(MsgType.Respawn, w => { });
+            Await(() => !dead, a, b);
+            Check(!world.GetPlayer(b.PlayerId).Dead, "Второй клиент получает возрождение игрока");
+            a.OnMessage -= OnDeath;
             GameAccess.Player = new GameObject();
             CheckAvatar();
             Call(mod, "GameLoad");
             CheckItems(a, b, Field<ItemSync>(mod, "_items"), world);
+            CheckLateJoin(tcp, udp, a, b, world);
             var chat = Field<MscMp.Client.Ui.ChatOverlay>(mod, "_chat");
             void Press(KeyCode key)
             {
@@ -360,13 +451,21 @@ class Review
             bad.Connect("127.0.0.1", tcp, udp, "Test", "");
             Await(() => bad.IsConnected, bad, b);
             Check(bad.IsConnected, "С тем же экземпляром клиента удалось подключиться после ошибки");
+            bad.SendTcp(MsgType.Vitals, w => w.WriteSingle(1).WriteSingle(2).WriteSingle(37)
+                .WriteSingle(4).WriteSingle(5).WriteSingle(6));
+            Await(() => world.GetPlayer(bad.PlayerId)?.Vitals.Hunger == 37, bad, b);
+            server.Stop();
+            Check(world.PlayerCount == 0, "При остановке сервера завершены обе сессии");
+            var restarted = new WorldState(options);
+            var restoredPlayer = restarted.AddPlayer("Test", null, out _);
+            Check(restoredPlayer != null && restoredPlayer.Vitals.Hunger == 37,
+                "Сразу после остановки восстановлен последний профиль");
             bad.Disconnect();
         }
         finally
         {
             a.Disconnect(); b.Disconnect();
             server.Stop();
-            // The profile writer can still be finishing a disconnect on a reader thread.
             if (failures == 0 && world.PlayerCount == 0 && Directory.Exists(dir))
             {
                 try { Directory.Delete(dir, true); } catch (IOException) { }

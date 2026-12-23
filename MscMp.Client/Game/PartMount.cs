@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using HutongGames.PlayMaker;
+using HutongGames.PlayMaker.Actions;
 using UnityEngine;
 using MscMp.Shared;
 
@@ -25,6 +26,15 @@ namespace MscMp.Client.Game
         private byte[] _values, _target;
         private float _deadline, _readAfter;
         private byte _car;
+        private Socket _pending;
+        private GameObject _previous;
+        private bool _wasKinematic;
+        private Vector3 _position;
+        private Quaternion _rotation;
+        private float _pendingUntil;
+        private bool _removeAfterMount;
+        private Joint _settlingJoint;
+        private float _force, _torque, _restoreAt;
         internal bool Dirty { get; private set; }
         internal bool Installed { get { return CurrentCar() != 0; } }
 
@@ -57,25 +67,87 @@ namespace MscMp.Client.Game
         {
             var slot = _sockets[2];
             if (slot == null || !_part.name.EndsWith("_MP2", System.StringComparison.Ordinal)) return;
-            var trigger = _removal.Fsm.Variables.FindFsmGameObject("Trigger");
-            if (trigger != null && trigger.Value != null)
+            var car = VehicleRegistry.Get((int)VehicleId.Satsuma2);
+            if (car == null || !slot.Assembly.isActiveAndEnabled) return;
+            var original = VehicleRegistry.Get((int)VehicleId.Satsuma);
+            foreach (var fsm in _part.GetComponents<PlayMakerFSM>())
             {
-                var group = Variable(slot.Assembly, "Triggers");
-                if (group != null && group.name == trigger.Value.name) trigger.Value = group;
-                else if (slot.Assembly.gameObject.name == trigger.Value.name)
-                    trigger.Value = slot.Assembly.gameObject;
+                foreach (var variable in fsm.Fsm.Variables.GameObjectVariables)
+                {
+                    if (variable.Value == null || original == null) continue;
+                    var child = variable.Value.transform;
+                    if (!child.IsChildOf(original.transform)) continue;
+                    var target = Counterpart(child, original.transform, car.transform);
+                    if (target != null) variable.Value = target.gameObject;
+                }
             }
-            if (!slot.Assembly.isActiveAndEnabled) return;
+            BindJoints(slot.Assembly, car);
+            foreach (var f in _part.GetComponentsInChildren<PlayMakerFSM>(true))
+            {
+                if (f.FsmName != "Use") continue;
+                if (!f.Fsm.Initialized) f.Fsm.Init(f);
+                var lid = f.Fsm.Variables.FindFsmGameObject("Bootlid");
+                if (lid != null && _part.name.StartsWith("bootlid(")) lid.Value = _part;
+                BindJoints(f, car);
+            }
             foreach (var state in slot.Assembly.Fsm.States)
             {
-                if (state.Name != "Find correct part") continue;
                 foreach (var action in state.Actions)
                 {
+                    // The boot lid trigger directly references the original Handles.
+                    var activate = action as ActivateGameObject;
+                    if (activate != null && activate.gameObject != null)
+                    {
+                        var target = activate.gameObject.GameObject;
+                        if (target != null && !target.UseVariable && target.Value != null)
+                        {
+                            var childTransform = target.Value.transform;
+                            for (var root = childTransform; root != null; root = root.parent)
+                            {
+                                if (root.name + "_MP2" != _part.name) continue;
+                                var copy = Counterpart(childTransform, root, _part.transform);
+                                if (copy != null) target.Value = copy.gameObject;
+                                break;
+                            }
+                        }
+                    }
+                    // The hood uses a direct object comparison instead of a name.
+                    var compare = action as GameObjectCompare;
+                    if (compare != null && compare.compareTo != null && compare.compareTo.Value != null &&
+                        compare.compareTo.Value.name + "_MP2" == _part.name)
+                        compare.compareTo = new FsmGameObject { Value = _part };
                     var child = action as HutongGames.PlayMaker.Actions.GetChild;
                     if (child != null && child.childName != null && child.childName.Value + "_MP2" == _part.name)
                         child.childName.Value = _part.name;
                 }
             }
+        }
+
+        private static Transform Counterpart(Transform child, Transform source, Transform destination)
+        {
+            if (child == source) return destination;
+            var parent = Counterpart(child.parent, source, destination);
+            return parent == null ? null : parent.Find(child.name);
+        }
+
+        // Never mutate TheCar itself: it is a shared PlayMaker global.
+        private static void BindJoints(PlayMakerFSM fsm, GameObject car)
+        {
+            foreach (var state in fsm.Fsm.States)
+                foreach (var action in state.Actions)
+                {
+                    // Door locks add another FixedJoint through SetProperty.
+                    var set = action as SetProperty;
+                    if (set != null && set.targetProperty != null && set.targetProperty.PropertyName == "connectedBody")
+                    {
+                        var value = set.targetProperty.ObjectParameter;
+                        if (value != null && value.Value == VehicleRegistry.GetRigidbody((int)VehicleId.Satsuma))
+                            set.targetProperty.ObjectParameter = new FsmObject { Value = car.GetComponent<Rigidbody>() };
+                    }
+                    var joint = action as SetJointConnectedBody;
+                    if (joint != null && joint.rigidBody != null && joint.rigidBody.Name == "TheCar")
+                        joint.rigidBody = new FsmGameObject { Value = car };
+                }
         }
 
         private static void ScanCar(List<Socket> list, GameObject car, byte number)
@@ -114,6 +186,9 @@ namespace MscMp.Client.Game
                     }
                     if (mount == null) continue;
                     mount.BindSecondCar();
+                    var listener = go.GetComponent<MountListener>();
+                    if (listener == null) listener = go.AddComponent<MountListener>();
+                    listener.Mount = mount;
                     mount._car = mount.CurrentCar();
                     mount.ReadStages();
                     results[go] = mount;
@@ -146,9 +221,101 @@ namespace MscMp.Client.Game
             return changed;
         }
 
+        // Для деталей с шарниром PlayMaker создаёт joint, затем через Wait
+        // читает Part и только тогда меняет родителя и включает Removal.
+        private void Rollback()
+        {
+            RestoreJoint();
+            var slot = _pending;
+            _pending = null;
+            _target = null;
+            if (slot.Part.Value != _part || _part == null || CurrentCar() != 0) return;
+            slot.Part.Value = _previous;
+            var rb = _part.GetComponent<Rigidbody>();
+            if (rb == null) return;
+            _part.transform.position = rb.position = _position;
+            _part.transform.rotation = rb.rotation = _rotation;
+            rb.isKinematic = _wasKinematic;
+        }
+
+        internal void ParentChanged()
+        {
+            // Local assembly reparents inside PlayMaker, before the next physics
+            // step. The 15 Hz network poll can miss a joint broken in that step.
+            var parent = _part.transform.parent;
+            for (int i = 1; i <= 2; i++)
+                if (_sockets[i] != null && _sockets[i].Parent != null && parent == _sockets[i].Parent.transform)
+                {
+                    StabilizeJoint();
+                    return;
+                }
+        }
+
+        private void StabilizeJoint()
+        {
+            var joint = _part.GetComponent<Joint>();
+            if (joint == null || joint == _settlingJoint) return;
+            RestoreJoint();
+            _settlingJoint = joint;
+            _force = joint.breakForce;
+            _torque = joint.breakTorque;
+            _restoreAt = Time.time + 1.25f;
+            joint.breakForce = joint.breakTorque = float.PositiveInfinity;
+        }
+
+        internal void CheckJoint()
+        {
+            if (_settlingJoint != null && Time.time >= _restoreAt) RestoreJoint();
+        }
+
+        // Absorb the initial impulse when snapping a remote rigidbody into a
+        // socket (especially under a car resting directly on the ground).
+        internal void RestoreJoint()
+        {
+            if (_settlingJoint == null) return;
+            if (float.IsPositiveInfinity(_settlingJoint.breakForce)) _settlingJoint.breakForce = _force;
+            if (float.IsPositiveInfinity(_settlingJoint.breakTorque)) _settlingJoint.breakTorque = _torque;
+            _settlingJoint = null;
+        }
+
+        private void Detach()
+        {
+            RestoreJoint();
+            var car = CurrentCar();
+            _removal.SendEvent("REMOVE");
+            if (CurrentCar() == 0) ReleaseLatch(car);
+        }
+
+        private void ReleaseLatch(byte car)
+        {
+            if (car == 0 || _sockets[car] == null || _sockets[car].Parent == null) return;
+            var pivot = _sockets[car].Parent.transform;
+            // A closed door has a latch as well as a hinge. The native REMOVE
+            // event can leave the latch attached to the car after unparenting.
+            foreach (var latch in _part.GetComponents<FixedJoint>())
+                if (latch.connectedBody != null && pivot.IsChildOf(latch.connectedBody.transform))
+                    Object.Destroy(latch);
+        }
+
         internal void Poll()
         {
             byte car = CurrentCar();
+            if (_pending != null)
+            {
+                if (car != _pending.Car)
+                {
+                    if (Time.time >= _pendingUntil) Rollback();
+                    return;
+                }
+                _pending = null;
+                if (_removeAfterMount)
+                {
+                    Detach();
+                    _target = null;
+                    car = CurrentCar();
+                }
+                _car = car;
+            }
             if (_target != null && car != 0 && car == _car)
             {
                 bool pending = false;
@@ -168,6 +335,7 @@ namespace MscMp.Client.Game
             _target = null;
             if (car != _car)
             {
+                if (car == 0) ReleaseLatch(_car);
                 // На первом кадре повторной установки Stage ещё хранит старые значения.
                 // Сначала передаём саму установку, затем читаем сброшенные игрой болты.
                 _car = car;
@@ -195,10 +363,20 @@ namespace MscMp.Client.Game
             var stages = new byte[count];
             for (int i = 0; i < count; i++)
                 if ((stages[i] = r.ReadByte()) > 32) return;
+            if (_pending != null)
+            {
+                if (car == 0 || car == _pending.Car)
+                {
+                    _removeAfterMount = car == 0;
+                    _target = stages;
+                    _deadline = Time.time + 5f;
+                }
+                return;
+            }
             byte current = CurrentCar();
             if (car == 0)
             {
-                if (current != 0) _removal.SendEvent("REMOVE");
+                if (current != 0) Detach();
             }
             else if (current != car)
             {
@@ -207,29 +385,42 @@ namespace MscMp.Client.Game
                     !slot.Assembly.isActiveAndEnabled || _part.transform.IsChildOf(GameAccess.Player.transform)) return;
                 var rb = _part.GetComponent<Rigidbody>();
                 if (rb == null) return;
-                bool wasKinematic = rb.isKinematic;
-                var position = rb.position;
-                var rotation = rb.rotation;
-                var previous = slot.Part.Value;
+                _pending = slot;
+                _removeAfterMount = false;
+                _pendingUntil = Time.time + 1f;
+                _wasKinematic = rb.isKinematic;
+                _position = rb.position;
+                _rotation = rb.rotation;
+                _previous = slot.Part.Value;
+                if (!rb.isKinematic) rb.velocity = rb.angularVelocity = Vector3.zero;
                 rb.isKinematic = true;
                 var pivot = slot.Parent.transform;
                 _part.transform.position = rb.position = pivot.position;
                 _part.transform.rotation = rb.rotation = pivot.rotation;
                 slot.Part.Value = _part;
                 slot.Assembly.SendEvent("ASSEMBLE");
+                StabilizeJoint();
                 if (CurrentCar() != car)
                 {
-                    slot.Part.Value = previous;
-                    _part.transform.position = rb.position = position;
-                    _part.transform.rotation = rb.rotation = rotation;
-                    rb.isKinematic = wasKinematic;
+                    _target = stages;
+                    _deadline = Time.time + 5f;
+                    Dirty = false;
                     return;
                 }
+                _pending = null;
             }
             _car = CurrentCar();
             _target = _car == 0 ? null : stages;
             _deadline = Time.time + 5f;
             Dirty = false;
         }
+    }
+
+    internal sealed class MountListener : MonoBehaviour
+    {
+        internal PartMount Mount;
+        private void OnTransformParentChanged() { if (Mount != null) Mount.ParentChanged(); }
+        private void FixedUpdate() { if (Mount != null) Mount.CheckJoint(); }
+        private void OnDisable() { if (Mount != null) Mount.RestoreJoint(); }
     }
 }

@@ -23,7 +23,17 @@ namespace MscMp.Client.Game
         private readonly Dictionary<string, ItemEntry> _items = new Dictionary<string, ItemEntry>();
         // Подтверждение может прийти ещё в меню, когда предметов нет.
         private readonly Dictionary<string, int> _holders = new Dictionary<string, int>();
-        private float _sendTimer;
+        private float _sendTimer, _settleTime;
+
+        // A reliable update can arrive with Welcome, before the save and the scene.
+        // Keep only the last state per key. A live update always takes precedence.
+        private sealed class DeferredItem
+        {
+            public Vector3 Position;
+            public Quaternion Rotation;
+            public byte[] Mount;
+        }
+        private readonly Dictionary<string, DeferredItem> _deferred = new Dictionary<string, DeferredItem>();
 
         public ItemSync(MpConnection conn) { _conn = conn; }
 
@@ -36,10 +46,12 @@ namespace MscMp.Client.Game
         public void Reset()
         {
             _holders.Clear();
-            _sendTimer = 0;
+            _deferred.Clear();
+            _sendTimer = _settleTime = 0;
             foreach (var e in _items.Values)
             {
                 Thaw(e);
+                if (e.Mount != null) e.Mount.RestoreJoint();
                 e.Holder = -1;
                 e.DropTime = -1f;
                 e.ClaimPending = e.Denied = false;
@@ -51,6 +63,7 @@ namespace MscMp.Client.Game
             foreach (var e in _items.Values)
             {
                 Thaw(e);
+                if (e.Mount != null) e.Mount.RestoreJoint();
                 if (_conn.IsConnected && (e.Holder == _conn.PlayerId || e.ClaimPending))
                     Release(e);
             }
@@ -92,6 +105,9 @@ namespace MscMp.Client.Game
 
         public void RegisterScene()
         {
+            // The cars are released from their spawn anchors during scene setup.
+            // Applying saved joints before they settle can break them on landing.
+            _settleTime = 0.8f;
             var items = GameObject.Find("ITEMS");
             if (items != null) RegisterChildren(items.transform, "items/", true);
             foreach (var kv in PartsDoubler.Originals) Register(kv.Value, kv.Key);
@@ -117,6 +133,7 @@ namespace MscMp.Client.Game
             e.Denied = !ok;
             if (!ok) return;
             Thaw(e);
+            _deferred.Remove(key);
             e.Holder = myPlayerId;
             e.DropTime = -1f;
             _sendTimer = 0;
@@ -125,6 +142,7 @@ namespace MscMp.Client.Game
         public void HandleRemoteClaim(string key, int remotePlayerId)
         {
             _holders[key] = remotePlayerId;
+            _deferred.Remove(key);
             ItemEntry e;
             if (_items.TryGetValue(key, out e)) e.Holder = remotePlayerId;
         }
@@ -139,12 +157,46 @@ namespace MscMp.Client.Game
             e.Denied = false;
         }
 
-        public void HandleMount(string key, PacketReader reader)
+        public void HandleReliable(string key, Vector3 pos, Quaternion rot, PacketReader reader, bool defer)
         {
+            if (reader.Remaining > 67) return;
+            if (defer)
+            {
+                if (_deferred.Count >= 2048 && !_deferred.ContainsKey(key)) return;
+                var data = new byte[reader.Remaining];
+                for (int i = 0; i < data.Length; i++) data[i] = reader.ReadByte();
+                _deferred[key] = new DeferredItem { Position = pos, Rotation = rot, Mount = data };
+                return;
+            }
+            _deferred.Remove(key);
+            ApplyReliable(key, pos, rot, reader);
+        }
+
+        private void ApplyReliable(string key, Vector3 pos, Quaternion rot, PacketReader reader)
+        {
+            if (reader.Remaining == 0)
+            {
+                HandleRemoteTransform(key, pos, rot);
+                return;
+            }
             ItemEntry e;
-            if (!_items.TryGetValue(key, out e) || e.Mount == null || !_holders.ContainsKey(key)) return;
+            // A replay of an installed part has no active holder. Ownership was
+            // checked by the server before it recorded the original transform.
+            if (!_items.TryGetValue(key, out e) || e.Mount == null || e.Holder == _conn.PlayerId) return;
             Thaw(e);
             e.Mount.Apply(reader);
+        }
+
+        private void ReplayDeferred()
+        {
+            if (_deferred.Count == 0) return;
+            foreach (var kv in _deferred)
+            {
+                var state = kv.Value;
+                using (var reader = new PacketReader(state.Mount, 0, state.Mount.Length))
+                    ApplyReliable(kv.Key, state.Position, state.Rotation, reader);
+            }
+            _deferred.Clear();
         }
 
         public void HandleRemoteTransform(string key, Vector3 pos, Quaternion rot, int owner = -1)
@@ -200,6 +252,8 @@ namespace MscMp.Client.Game
         public void Update(float dt)
         {
             if (!_conn.IsConnected) return;
+            _settleTime -= dt;
+            if (_settleTime <= 0f) ReplayDeferred();
             _sendTimer -= dt;
             if (_sendTimer > 0) return;
             _sendTimer = 1f / 15f;

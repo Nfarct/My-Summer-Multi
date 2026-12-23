@@ -70,6 +70,7 @@ namespace MscMp.Client.Game
         {
             var clone = UnityEngine.Object.Instantiate(original);
             clone.name = original.name + "_MP2";
+            SecondSatsuma.IsolateMeshSaves(clone);
             // Смещение детерминированное: со случайным клоны лежали у игроков в разных местах.
             Vector3 offset = new Vector3(1.2f, 0f, ((index % 5) - 2) * 0.25f);
             clone.transform.position = original.transform.position + offset;

@@ -609,25 +609,14 @@ namespace MscMp.Client
                 }
 
                 case MsgType.ItemRelease:
-                {
-                    string key = r.ReadString();
-                    _items.HandleRemoteRelease(key);
-                    if (r.Remaining >= 28)
-                    {
-                        var p = new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
-                        var q = new Quaternion(r.ReadSingle(), r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
-                        _items.HandleRemoteTransform(key, p, q);
-                    }
-                    break;
-                }
-
                 case MsgType.ItemTransform:
                 {
                     string key = r.ReadString();
+                    if (type == MsgType.ItemRelease) _items.HandleRemoteRelease(key);
+                    if (r.Remaining < 28) break;
                     var p = new Vector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
                     var q = new Quaternion(r.ReadSingle(), r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
-                    if (r.Remaining > 0) _items.HandleMount(key, r);
-                    else _items.HandleRemoteTransform(key, p, q);
+                    _items.HandleReliable(key, p, q, r, !_gameLoaded || _pendingSaveRequest || _reloadForSave);
                     break;
                 }
 
