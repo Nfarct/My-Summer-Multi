@@ -11,6 +11,7 @@ namespace MscMp.Server
     {
         public static Process Start(int tcpPort, int udpPort)
         {
+            if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Porthole requires Windows");
             string steam = Registry.GetValue(@"HKEY_CURRENT_USER\Software\Valve\Steam", "SteamPath", null) as string;
             if (steam == null) throw new IOException("Steam не найден");
             string libraries = File.ReadAllText(Path.Combine(steam, "steamapps", "libraryfolders.vdf"));

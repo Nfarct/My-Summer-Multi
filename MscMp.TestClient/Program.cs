@@ -26,6 +26,8 @@ namespace MscMp.TestClient
         private static string _name;
         private static string _password;
         private static bool _sleep;
+        private static bool _requirePeer;
+        private static volatile bool _receivedPeer;
         private static int _durationSec = 10;
 
         public static int Main(string[] args)
@@ -65,6 +67,7 @@ namespace MscMp.TestClient
                     case "--udp-port": _udpPort = int.Parse(Next()); break;
                     case "--name": _name = Next(); break;
                     case "--password": _password = Next(); break;
+                    case "--require-peer": _requirePeer = true; break;
                     case "--sleep": _sleep = true; break;
                     case "--duration": _durationSec = int.Parse(Next()); break;
                 }
@@ -131,6 +134,8 @@ namespace MscMp.TestClient
                 PumpTcpOnce(0);
             }
 
+            if (_requirePeer && !_receivedPeer) throw new Exception("Нет состояния второго игрока по UDP");
+
             if (_sleep)
             {
                 Console.WriteLine("[ok] Ложусь спать (SleepRequest)");
@@ -151,6 +156,13 @@ namespace MscMp.TestClient
                     byte[] data = _udp.Receive(ref ep);
                     if (data.Length < 5) continue;
                     var type = (MsgType)data[4];
+                    if (type == MsgType.UdpPlayerState && data.Length >= 9)
+                    {
+                        using var reader = new PacketReader(data, 5, data.Length - 5);
+                        int peer = reader.ReadInt32();
+                        PlayerNetState.Deserialize(reader);
+                        if (peer > 0 && peer != _playerId && reader.Remaining == 0) _receivedPeer = true;
+                    }
                     Console.WriteLine(string.Format("[udp<-] {0} ({1} байт)", type, data.Length));
                 }
                 catch { break; }
@@ -193,7 +205,7 @@ namespace MscMp.TestClient
                     }
                 }
             }
-            catch (Exception e)
+            catch (Exception)
             {
                 if (_running) throw;
             }

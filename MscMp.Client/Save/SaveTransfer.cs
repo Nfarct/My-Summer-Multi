@@ -24,6 +24,7 @@ namespace MscMp.Client.Save
 
         private readonly Dictionary<int, IncomingFile> _incoming = new Dictionary<int, IncomingFile>();
         private int _expectedFiles = -1;
+        private bool _invalid;
 
         /// <summary>Собранные файлы (после завершения приёма).</summary>
         public List<SaveIo.SaveFile> ReceivedFiles { get; private set; }
@@ -36,6 +37,7 @@ namespace MscMp.Client.Save
             ReceivedFiles = null;
             IsComplete = false;
             _expectedFiles = -1;
+            _invalid = false;
         }
 
         // ---------- приём ----------
@@ -48,16 +50,16 @@ namespace MscMp.Client.Save
             int size = r.ReadInt32();
             byte[] sha = r.ReadBytes();
 
-            _expectedFiles = fileCount;
-            if (fileIndex >= 0 && fileIndex < fileCount && size <= 64 * 1024 * 1024)
+            if (fileCount < 1 || fileCount > WorldFiles.Names.Count ||
+                (_expectedFiles != -1 && _expectedFiles != fileCount) ||
+                fileIndex < 0 || fileIndex >= fileCount || _incoming.ContainsKey(fileIndex) ||
+                !WorldFiles.Valid(name, size) || sha.Length != 32)
             {
-                _incoming[fileIndex] = new IncomingFile
-                {
-                    Name = Path.GetFileName(name),
-                    Size = size,
-                    Sha = sha,
-                };
+                _invalid = true;
+                return;
             }
+            _expectedFiles = fileCount;
+            _incoming[fileIndex] = new IncomingFile { Name = name, Size = size, Sha = sha };
         }
 
         public void HandleSaveChunk(PacketReader r)
@@ -67,6 +69,7 @@ namespace MscMp.Client.Save
             IncomingFile f;
             if (_incoming.TryGetValue(fileIndex, out f) && chunk.Length <= f.Size - f.Data.Length)
                 f.Data.Write(chunk, 0, chunk.Length);
+            else _invalid = true;
         }
 
         public void HandleSaveEnd(PacketReader r)
@@ -95,7 +98,8 @@ namespace MscMp.Client.Save
             }
             _incoming.Clear();
 
-            if ((_expectedFiles == -1 && files.Count == 0) || files.Count == _expectedFiles)
+            if (!_invalid && ((_expectedFiles == -1 && files.Count == 0) ||
+                (files.Count == _expectedFiles && files.Exists(f => f.Name == WorldFiles.Main))))
             {
                 ReceivedFiles = files;
                 IsComplete = true;
@@ -114,19 +118,25 @@ namespace MscMp.Client.Save
         public void Upload(MpConnection conn)
         {
             if (_uploading) return;
-            var files = SaveIo.ReadAll();
-            if (files.Count == 0) return;
+            List<SaveIo.SaveFile> files;
+            try { files = SaveIo.ReadAll(); }
+            catch (Exception e)
+            {
+                MscMpClient.LogLine("Отправка мира отменена: " + e.Message);
+                return;
+            }
+            var send = conn.CaptureSender();
             _uploading = true;
             var thread = new System.Threading.Thread(() =>
             {
-                try { SendFiles(conn, files); }
-                catch { }
+                try { SendFiles(send, files); }
+                catch (Exception e) { System.Diagnostics.Debug.WriteLine(e); }
                 finally { _uploading = false; }
             }) { IsBackground = true, Name = "mscmp-save-upload" };
             thread.Start();
         }
 
-        private static void SendFiles(MpConnection conn, List<SaveIo.SaveFile> files)
+        private static void SendFiles(Action<MsgType, Action<PacketWriter>> send, List<SaveIo.SaveFile> files)
         {
             int total = files.Count;
             for (int i = 0; i < total; i++)
@@ -140,7 +150,7 @@ namespace MscMp.Client.Save
 #endif
                 var fi = i;
                 var ff = f;
-                conn.SendTcp(MsgType.SaveBegin, w =>
+                send(MsgType.SaveBegin, w =>
                 {
                     w.WriteInt32(fi);
                     w.WriteInt32(total);
@@ -154,10 +164,10 @@ namespace MscMp.Client.Save
                     var chunk = new byte[n];
                     Buffer.BlockCopy(f.Data, off, chunk, 0, n);
                     var cc = chunk;
-                    conn.SendTcp(MsgType.SaveChunk, w => { w.WriteInt32(fi); w.WriteBytes(cc); });
+                    send(MsgType.SaveChunk, w => { w.WriteInt32(fi); w.WriteBytes(cc); });
                 }
             }
-            conn.SendTcp(MsgType.SaveEnd, w => w.WriteInt32(-1));
+            send(MsgType.SaveEnd, w => w.WriteInt32(-1));
         }
     }
 }

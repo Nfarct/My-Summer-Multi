@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using MscMp.Shared;
 using System.Security.Cryptography;
 
 namespace MscMp.Server
@@ -67,21 +68,14 @@ namespace MscMp.Server
             {
                 foreach (var path in Directory.GetFiles(_dir))
                 {
-                    try
-                    {
-                        byte[] data = File.ReadAllBytes(path);
-                        result.Add(new SaveFile
-                        {
-                            Name = Path.GetFileName(path),
-                            Data = data,
-                            Sha256 = SHA256.HashData(data),
-                        });
-                    }
-                    catch (Exception e)
-                    {
-                        Log.Warn("Не удалось прочитать файл сейва " + path + ": " + e.Message);
-                    }
+                    var name = Path.GetFileName(path);
+                    if (!WorldFiles.Names.Contains(name)) continue;
+                    byte[] data = File.ReadAllBytes(path);
+                    if (!WorldFiles.Valid(name, data.Length)) throw new InvalidDataException(name);
+                    result.Add(new SaveFile { Name = name, Data = data, Sha256 = SHA256.HashData(data) });
                 }
+                if (HasSave() && !result.Exists(f => f.Name == WorldFiles.Main))
+                    throw new InvalidDataException("В мире отсутствует " + WorldFiles.Main);
             }
             return result;
         }
@@ -89,6 +83,10 @@ namespace MscMp.Server
         /// <summary>Атомарно заменить сейв мира.</summary>
         public bool StoreAll(List<SaveFile> files)
         {
+            var names = new HashSet<string>();
+            foreach (var f in files)
+                if (!WorldFiles.Valid(f.Name, f.Data.Length) || !names.Add(f.Name)) return false;
+            if (!names.Contains(WorldFiles.Main)) return false;
             string tmp = _dir + ".tmp";
             lock (_gate)
             {

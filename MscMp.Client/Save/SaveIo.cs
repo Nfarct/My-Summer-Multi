@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using MscMp.Shared;
 
 namespace MscMp.Client.Save
 {
@@ -33,77 +34,87 @@ namespace MscMp.Client.Save
         /// Файлы сейва мира (подтверждено аудитом). options.txt (настройки игры)
         /// и Mods.txt (MSCLoader) не переносим — они локальные для клиента.
         /// </summary>
-        private static readonly string[] SaveFiles =
-        {
-            "defaultES2File.txt", "items.txt", "graveyard.txt", "trophies.txt"
-        };
-
-        /// <summary>Прочитать все файлы сейва.</summary>
         public static List<SaveFile> ReadAll()
         {
-            var result = new List<SaveFile>();
-            string dir = SaveDir;
-            if (!Directory.Exists(dir)) return result;
-
-            foreach (var name in SaveFiles)
+            var files = new List<SaveFile>();
+            foreach (string name in WorldFiles.Names)
             {
-                string path = Path.Combine(dir, name);
-                if (!File.Exists(path)) continue;
-                try
+                byte[] data;
+                try { data = File.ReadAllBytes(Path.Combine(SaveDir, name)); }
+                catch (FileNotFoundException)
                 {
-                    result.Add(new SaveFile { Name = name, Data = File.ReadAllBytes(path) });
+                    if (name == WorldFiles.Main) throw;
+                    continue;
                 }
-                catch { }
+                if (!WorldFiles.Valid(name, data.Length)) throw new IOException(name);
+                files.Add(new SaveFile { Name = name, Data = data });
             }
-            return result;
+            return files;
         }
 
         public static void WriteAll(List<SaveFile> files)
         {
-            if (files.Count == 0) return;
+            var names = new HashSet<string>();
+            foreach (var f in files)
+                if (!WorldFiles.Valid(f.Name, f.Data.Length) || !names.Add(f.Name))
+                    throw new IOException("Некорректный файл мира: " + f.Name);
+            if (!names.Contains(WorldFiles.Main)) throw new IOException("Нет основного файла мира");
+
             string dir = SaveDir;
-            string staging = dir + "_mp_" + Guid.NewGuid().ToString("N");
-            // Резервная копия своего сейва — в постоянной папке (раньше удалялась вместе со staging,
-            // и одиночный сейв игрока пропадал безвозвратно после первого входа на сервер).
-            string backup = Path.Combine(BackupRoot, DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+            string id = DateTime.UtcNow.ToString("yyyyMMdd-HHmmss-fffffff") + "-" + Guid.NewGuid().ToString("N");
+            string staging = dir + "_mp_" + id;
+            string backup = Path.Combine(BackupRoot, id);
             Directory.CreateDirectory(dir);
             Directory.CreateDirectory(staging);
-            Directory.CreateDirectory(backup);
-            var prepared = new List<string>();
             var installed = new List<string>();
-            foreach (var file in files)
-            {
-                if (Array.IndexOf(SaveFiles, file.Name) < 0)
-                    throw new IOException("Unknown save file: " + file.Name);
-                File.WriteAllBytes(Path.Combine(staging, file.Name), file.Data);
-                string original = Path.Combine(dir, file.Name);
-                if (File.Exists(original)) File.Copy(original, Path.Combine(backup, file.Name));
-                prepared.Add(file.Name);
-            }
-
             try
             {
-                foreach (var name in prepared)
+                foreach (var file in files)
+                    File.WriteAllBytes(Path.Combine(staging, file.Name), file.Data);
+
+                // Копируем весь старый мир до первой замены, включая отсутствующие в новом файлы.
+                string pendingBackup = Path.Combine(staging, "backup");
+                Directory.CreateDirectory(pendingBackup);
+                foreach (string name in WorldFiles.Names)
                 {
                     string original = Path.Combine(dir, name);
-                    string source = Path.Combine(staging, name);
-                    if (File.Exists(original)) File.Replace(source, original, null);
-                    else File.Move(source, original);
-                    installed.Add(name);
+                    if (File.Exists(original)) File.Copy(original, Path.Combine(pendingBackup, name));
+                }
+                Directory.CreateDirectory(BackupRoot);
+                Directory.Move(pendingBackup, backup);
+                try
+                {
+                    foreach (string name in WorldFiles.Names)
+                    {
+                        string original = Path.Combine(dir, name);
+                        string source = Path.Combine(staging, name);
+                        bool existed = File.Exists(Path.Combine(backup, name));
+                        if (!names.Contains(name))
+                        {
+                            if (!existed) continue;
+                            File.Delete(original);
+                        }
+                        else if (existed) File.Replace(source, original, null);
+                        else File.Move(source, original);
+                        installed.Add(name);
+                    }
+                }
+                catch
+                {
+                    foreach (string name in installed)
+                    {
+                        string original = Path.Combine(dir, name);
+                        string previous = Path.Combine(backup, name);
+                        if (File.Exists(previous)) File.Copy(previous, original, true);
+                        else File.Delete(original);
+                    }
+                    throw;
                 }
             }
-            catch
+            finally
             {
-                foreach (var name in installed)
-                {
-                    string original = Path.Combine(dir, name);
-                    string previous = Path.Combine(backup, name);
-                    if (File.Exists(previous)) File.Copy(previous, original, true);
-                    else File.Delete(original);
-                }
-                throw;
+                try { Directory.Delete(staging, true); } catch (IOException) { }
             }
-            try { Directory.Delete(staging, true); } catch (IOException) { }
             PruneBackups(10);
         }
 
@@ -119,7 +130,8 @@ namespace MscMp.Client.Save
             {
                 var dirs = Directory.GetDirectories(BackupRoot);
                 Array.Sort(dirs, StringComparer.Ordinal);
-                for (int i = 0; i < dirs.Length - keep; i++)
+                // Первую копию одиночного мира не ротируем.
+                for (int i = 1; i < dirs.Length - keep; i++)
                     Directory.Delete(dirs[i], true);
             }
             catch { }

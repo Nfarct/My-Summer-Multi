@@ -22,10 +22,12 @@ namespace MscMp.Client.Game
         /// </summary>
         public static readonly List<KeyValuePair<string, GameObject>> Clones = new List<KeyValuePair<string, GameObject>>();
 
+        public static readonly List<KeyValuePair<string, GameObject>> Originals = new List<KeyValuePair<string, GameObject>>();
+
         public static void Run()
         {
             if (_done) return;
-            _done = true;
+            Originals.Clear();
             DuplicatedCount = 0;
             Clones.Clear();
 
@@ -36,6 +38,7 @@ namespace MscMp.Client.Game
                 return;
             }
 
+            _done = true;
             // Копия списка: Instantiate меняет childCount.
             // CARPARTS -> (PartsCar|PartsMotor|PartsExtra|PartsGT) -> сами запчасти,
             // поэтому идём на 2 уровня вглубь (подтверждено аудитом).
@@ -43,7 +46,11 @@ namespace MscMp.Client.Game
             CollectParts(partsRoot.transform, 0, toDup);
 
             for (int i = 0; i < toDup.Count; i++)
-                Duplicate(toDup[i], i);
+            {
+                var part = toDup[i];
+                Originals.Add(new KeyValuePair<string, GameObject>(part.name + "#" + i, part));
+                Duplicate(part, i);
+            }
 
             MscMpClient.LogLine("Удвоено запчастей: " + DuplicatedCount + " (из " + toDup.Count + ")");
         }
@@ -79,6 +86,6 @@ namespace MscMp.Client.Game
             DuplicatedCount++;
         }
 
-        public static void Reset() { _done = false; Clones.Clear(); }
+        public static void Reset() { _done = false; Clones.Clear(); Originals.Clear(); }
     }
 }

@@ -49,6 +49,14 @@ namespace MscMp.Client.Game
             _reconcileTimer = 0f;
         }
 
+        // Menu globals may still point at an earlier world. Wait for the loaded scene.
+        public void Welcome(float balance)
+        {
+            Reset();
+            _serverBalance = Math.Max(0f, balance);
+            _haveBalance = true;
+        }
+
         /// <summary>WalletSet от сервера (твой баланс).</summary>
         public void HandleWalletSet(float balance)
         {
@@ -80,7 +88,7 @@ namespace MscMp.Client.Game
                 // Засеваем кошелёк локальными деньгами только для нового игрока. Если сервер
                 // восстановил профиль (bit2), локальные деньги — это деньги хоста из скачанного
                 // сейва, и засев клонировал бы их каждому при переподключении.
-                if (!_conn.HasFeature(2) && _serverBalance == 0f && initial > 0f)
+                if (!_conn.HasFeature(2) && _serverBalance == 0f && initial >= 0f)
                 {
                     _serverBalance = initial;
                     SendDelta(initial);

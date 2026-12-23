@@ -184,6 +184,15 @@ namespace MscMp.Server
                 session.Send((byte)MsgType.Welcome, w.ToRawArray());
             }
 
+            if (player.VitalsKnown)
+            {
+                using (var w = new PacketWriter())
+                {
+                    w.WriteInt32(player.Id).WriteRaw(player.Vitals.SerializePayload());
+                    session.Send((byte)MsgType.Vitals, w.ToRawArray());
+                }
+            }
+
             // Существующим игрокам — о новичке
             Broadcast((byte)MsgType.PlayerJoined, PlayerJoinedPayload(player), player.Id);
             // Новичку — о существующих
@@ -204,6 +213,9 @@ namespace MscMp.Server
             // Кто чем владеет (копия под блокировкой WorldState)
             foreach (var kv in _world.SnapshotVehicleOwners())
                 session.Send((byte)MsgType.VehicleOwnership, VehicleOwnerPayload(kv.Key, kv.Value));
+
+            foreach (var kv in _world.SnapshotItems())
+                session.Send((byte)MsgType.ItemHeld, ItemHeldPayload(kv.Key, kv.Value));
 
             Log.Info(string.Format("Handshake завершён: '{0}' id={1} slot={2}", player.Name, player.Id, player.Slot));
         }
@@ -241,7 +253,14 @@ namespace MscMp.Server
             var player = PlayerOf(session);
             if (player == null) return;
 
-            var files = _saves.LoadAll();
+            List<SaveManager.SaveFile> files;
+            try { files = _saves.LoadAll(); }
+            catch (Exception e)
+            {
+                Log.Error("Ошибка чтения мира: " + e.Message);
+                session.Send((byte)MsgType.SaveError, KickPayload("Не удалось прочитать мир на сервере"));
+                return;
+            }
             int total = files.Count;
             for (int i = 0; i < total; i++)
             {
@@ -293,10 +312,10 @@ namespace MscMp.Server
             int size = r.ReadInt32();
             byte[] sha = r.ReadBytes();
 
-            if (fileCount <= 0 || fileCount > 64 || fileIndex < 0 || fileIndex >= fileCount)
+            if (fileCount <= 0 || fileCount > WorldFiles.Names.Count || fileIndex < 0 || fileIndex >= fileCount)
                 return;
             string safeName = Path.GetFileName(name);
-            if (safeName != name || string.IsNullOrEmpty(safeName) || size < 0 || size > 64 * 1024 * 1024 || sha.Length != 32)
+            if (safeName != name || string.IsNullOrEmpty(safeName) || !WorldFiles.Valid(name, size) || sha.Length != 32)
                 return;
 
             lock (_uploadGate)
@@ -336,39 +355,33 @@ namespace MscMp.Server
         private void OnSaveEnd(ClientSession session, PacketReader r)
         {
             var player = PlayerOf(session);
-            if (!CanUploadWorld(player)) return;
-            int fileIndex = r.ReadInt32();
-
-            if (fileIndex == -1)
+            if (player == null || r.ReadInt32() != -1) return;
+            Dictionary<int, PendingFile> pending;
+            lock (_uploadGate) _uploads.Remove(player.Id, out pending);
+            bool ok = pending != null && CanUploadWorld(player) && CommitSave(player, pending);
+            using (var w = new PacketWriter())
             {
-                List<SaveManager.SaveFile> files;
-                lock (_uploadGate)
-                {
-                    Dictionary<int, PendingFile> dict;
-                    if (!_uploads.TryGetValue(player.Id, out dict)) return;
-                    _uploads.Remove(player.Id);
-                    if (!dict.TryGetValue(0, out var first) || dict.Count != first.Count) return;
-                    var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                    files = new List<SaveManager.SaveFile>();
-                    foreach (var kv in dict)
-                    {
-                        var file = kv.Value;
-                        if (kv.Key >= first.Count || file.Count != first.Count || file.Data.Length != file.Size || !names.Add(file.Name)) return;
-                        byte[] data = file.Data.ToArray();
-                        if (!System.Security.Cryptography.SHA256.HashData(data).AsSpan().SequenceEqual(file.Hash)) return;
-                        files.Add(new SaveManager.SaveFile
-                        {
-                            Name = kv.Value.Name,
-                            Data = data,
-                        });
-                    }
-                }
-                if (CanUploadWorld(player) && _saves.StoreAll(files))
-                {
-                    player.SaveUploaded = true;
-                    _saves.HostName = player.Name;
-                }
+                w.WriteBool(ok).WriteString(ok ? "Мир сохранён на сервере" : "Сервер отклонил сохранение мира");
+                session.Send((byte)MsgType.SaveResult, w.ToRawArray());
             }
+        }
+
+        private bool CommitSave(ServerPlayer player, Dictionary<int, PendingFile> pending)
+        {
+            var files = new List<SaveManager.SaveFile>();
+            for (int i = 0; i < pending.Count; i++)
+            {
+                if (!pending.TryGetValue(i, out var file) || file.Count != pending.Count ||
+                    file.Data.Length != file.Size) return false;
+                byte[] data = file.Data.ToArray();
+                if (!System.Security.Cryptography.SHA256.HashData(data).AsSpan().SequenceEqual(file.Hash))
+                    return false;
+                files.Add(new SaveManager.SaveFile { Name = file.Name, Data = data });
+            }
+            if (!CanUploadWorld(player) || !_saves.StoreAll(files)) return false;
+            player.SaveUploaded = true;
+            _saves.HostName = player.Name;
+            return true;
         }
 
         // ---------- события мира ----------
@@ -392,7 +405,7 @@ namespace MscMp.Server
         {
             var player = PlayerOf(session);
             if (player == null) return;
-            player.Vitals = VitalsState.Deserialize(r);
+            _world.SetVitals(player, VitalsState.Deserialize(r));
             // рассылаем остальным (для отображения/поведения удалённого персонажа)
             using (var w = new PacketWriter())
             {
@@ -431,7 +444,7 @@ namespace MscMp.Server
             var player = PlayerOf(session);
             if (player == null || player.Id != _world.ClockAuthorityId) return;
             float minutes = r.ReadSingle();
-            if (minutes < 0 || minutes >= 1440) return;
+            if (!float.IsFinite(minutes) || minutes < 0 || minutes >= 1440) return;
             _world.ClockMinutes = minutes;
             Broadcast((byte)MsgType.Clock, ClockPayload(minutes), -1);
         }
@@ -495,11 +508,11 @@ namespace MscMp.Server
             {
                 w.WriteInt32(vehicleId);
                 w.WriteInt32(owner);
-                w.WriteByte((byte)seat);
+                w.WriteByte((byte)seat).WriteBool(ok);
                 // Подтверждение тому, кто сел (при отказе — кто на самом деле владеет)
                 session.Send((byte)MsgType.EnterVehicle, w.ToRawArray());
                 // Остальным — только успешная посадка; отказ им ничего не меняет
-                if (ok) Broadcast((byte)MsgType.EnterVehicle, w.ToRawArray(), player.Id);
+                if (ok && seat == SeatKind.Driver) Broadcast((byte)MsgType.EnterVehicle, w.ToRawArray(), player.Id);
             }
         }
 
@@ -607,7 +620,7 @@ namespace MscMp.Server
 
                     if (type == MsgType.UdpBind)
                     {
-                        var player = FindByToken(token);
+                        var player = _world.FindByToken(token);
                         if (player != null)
                         {
                             player.UdpEndPoint = ep;
@@ -616,7 +629,7 @@ namespace MscMp.Server
                         continue;
                     }
 
-                    var owner = FindByToken(token);
+                    var owner = _world.FindByToken(token);
                     if (owner == null || owner.UdpEndPoint == null || !owner.UdpEndPoint.Equals(ep)) continue;
 
                     switch (type)
@@ -649,14 +662,6 @@ namespace MscMp.Server
                     if (_running) Log.Warn("UdpLoop: " + e.Message);
                 }
             }
-        }
-
-        private ServerPlayer FindByToken(uint token)
-        {
-            if (token == 0) return null;
-            foreach (var p in _world.Snapshot())
-                if (p.UdpToken == token) return p;
-            return null;
         }
 
         private void RelayUdp(ServerPlayer owner, MsgType type, byte[] data)
@@ -697,9 +702,7 @@ namespace MscMp.Server
 
         private ServerPlayer PlayerOf(ClientSession session)
         {
-            foreach (var p in _world.Snapshot())
-                if (p.Session == session) return p;
-            return null;
+            return session.HasPlayer ? _world.GetPlayer(session.PlayerId) : null;
         }
 
         private void Broadcast(byte msgType, byte[] payload, int exceptId)

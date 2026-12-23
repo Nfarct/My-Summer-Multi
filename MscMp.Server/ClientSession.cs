@@ -18,6 +18,7 @@ namespace MscMp.Server
         private int _closed;
 
         public bool IsAlive { get { return Volatile.Read(ref _closed) == 0; } }
+        internal int PlayerId => _playerId;
         public bool HasPlayer { get { return _playerId >= 0; } }
 
         public ClientSession(GameServer server, TcpClient tcp)

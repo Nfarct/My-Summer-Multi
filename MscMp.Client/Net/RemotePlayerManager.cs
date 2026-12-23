@@ -14,14 +14,13 @@ namespace MscMp.Client.Game
             public string Name;
             public GameObject Avatar;
             public Animator Animator;
-            public readonly List<PlayerNetState> Buffer = new List<PlayerNetState>();
+            public readonly List<SamplePoint> Buffer = new List<SamplePoint>();
             public VitalsState Vitals;
             public bool Dead;
             public int VehicleId = -1;
         }
 
         private readonly Dictionary<int, RemotePlayer> _players = new Dictionary<int, RemotePlayer>();
-        private readonly Dictionary<int, int> _vehicleDriver = new Dictionary<int, int>(); // vehicle -> playerId
 
         public int Count { get { return _players.Count; } }
 
@@ -30,7 +29,6 @@ namespace MscMp.Client.Game
             foreach (var p in _players.Values)
                 DestroyAvatar(p);
             _players.Clear();
-            _vehicleDriver.Clear();
         }
 
         public void AddPlayer(int id, string name)
@@ -65,31 +63,20 @@ namespace MscMp.Client.Game
             RemotePlayer p;
             if (!_players.TryGetValue(id, out p)) return;
             DestroyAvatar(p);
-            foreach (var kv in new Dictionary<int, int>(_vehicleDriver))
-                if (kv.Value == id) _vehicleDriver.Remove(kv.Key);
             _players.Remove(id);
-        }
-
-        public bool IsVehicleDrivenByRemote(int vehicleId)
-        {
-            int driver;
-            return _vehicleDriver.TryGetValue(vehicleId, out driver) && _players.ContainsKey(driver);
         }
 
         public void NotifyEnterVehicle(int playerId, int vehicleId)
         {
             if (vehicleId < 0) { /* выход */ NotifyExitVehicle(playerId, -1); return; }
-            _vehicleDriver[vehicleId] = playerId;
             RemotePlayer p;
             if (_players.TryGetValue(playerId, out p)) p.VehicleId = vehicleId;
         }
 
         public void NotifyExitVehicle(int playerId, int vehicleId)
         {
-            foreach (var kv in new Dictionary<int, int>(_vehicleDriver))
-                if (kv.Value == playerId) _vehicleDriver.Remove(kv.Key);
             RemotePlayer p;
-            if (_players.TryGetValue(playerId, out p)) p.VehicleId = -1;
+            if (_players.TryGetValue(playerId, out p) && p.VehicleId == vehicleId) p.VehicleId = -1;
         }
 
         public void HandleState(int playerId, PlayerNetState state)
@@ -97,7 +84,9 @@ namespace MscMp.Client.Game
             RemotePlayer p;
             if (!_players.TryGetValue(playerId, out p)) return;
 
-            p.Buffer.Add(state);
+            int count = p.Buffer.Count;
+            if (count != 0 && (short)(state.Sequence - p.Buffer[count - 1].State.Sequence) <= 0) return;
+            p.Buffer.Add(new SamplePoint { Time = Time.time, State = state });
             if (p.Buffer.Count > 20) p.Buffer.RemoveAt(0);
         }
 
@@ -147,11 +136,35 @@ namespace MscMp.Client.Game
             }
         }
 
-        private static PlayerNetState? Sample(List<PlayerNetState> buffer, float renderTime)
+        internal struct SamplePoint
+        {
+            public float Time;
+            public PlayerNetState State;
+        }
+
+        internal static PlayerNetState? Sample(List<SamplePoint> buffer, float renderTime)
         {
             if (buffer.Count == 0) return null;
-            // Берём предпоследний снапшот (~100 мс задержки) — простая и устойчивая стратегия.
-            return buffer[buffer.Count > 1 ? buffer.Count - 2 : 0];
+            if (renderTime <= buffer[0].Time) return buffer[0].State;
+            for (int i = 1; i < buffer.Count; i++)
+            {
+                var b = buffer[i];
+                if (renderTime > b.Time) continue;
+                var a = buffer[i - 1];
+                float t = Mathf.Clamp01((renderTime - a.Time) / Mathf.Max(0.0001f, b.Time - a.Time));
+                var state = b.State;
+                var start = a.State.Position;
+                var end = b.State.Position;
+                state.Position = new NetVector3(start.X + (end.X - start.X) * t,
+                    start.Y + (end.Y - start.Y) * t, start.Z + (end.Z - start.Z) * t);
+                var from = a.State.Rotation;
+                var to = b.State.Rotation;
+                var q = Quaternion.Slerp(new Quaternion(from.X, from.Y, from.Z, from.W),
+                    new Quaternion(to.X, to.Y, to.Z, to.W), t);
+                state.Rotation = new NetQuaternion(q.x, q.y, q.z, q.w);
+                return state;
+            }
+            return buffer[buffer.Count - 1].State;
         }
 
         // ---------- аватар ----------

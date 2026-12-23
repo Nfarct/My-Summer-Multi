@@ -41,12 +41,25 @@ namespace MscMp.Client.Game
             LocalSeatVehicleId = -1;
         }
 
+        public void OnSceneReload()
+        {
+            foreach (var st in _remote.Values) st.Clear();
+            LocalVehicleId = LocalSeatVehicleId = -1;
+        }
+
+        public int Driver(int vehicleId)
+        {
+            if (_owned.Contains(vehicleId)) return _conn.PlayerId;
+            RemoteVehicleState remote;
+            return _remote.TryGetValue(vehicleId, out remote) ? remote.OwnerId : -1;
+        }
+
         public bool IsOwnedByUs(int vehicleId) { return _owned.Contains(vehicleId); }
 
         /// <summary>Сервер сообщил, кто владеет техникой.</summary>
         public void HandleOwnership(int vehicleId, int ownerId)
         {
-            if (ownerId == _conn.PlayerId)
+            if (ownerId >= 0 && ownerId == _conn.PlayerId)
             {
                 if (_owned.Add(vehicleId))
                     OnVehicleOwned?.Invoke(vehicleId, ownerId);
@@ -54,6 +67,7 @@ namespace MscMp.Client.Game
             else
             {
                 _owned.Remove(vehicleId);
+                if (LocalVehicleId == vehicleId) LocalVehicleId = -1;
             }
             // Смена владельца: старые снапшоты прошлого водителя больше не применяем —
             // иначе свободная машина навсегда «приколочена» к последней позиции.
@@ -63,15 +77,10 @@ namespace MscMp.Client.Game
         }
 
         /// <summary>Сетевое состояние от владельца (через сервер).</summary>
-        public void HandleState(int vehicleId, VehicleNetState state, bool fromServer)
+        public void HandleState(int vehicleId, VehicleNetState state, int owner)
         {
-            if (_owned.Contains(vehicleId)) return; // мы водитель — чужие пакеты игнорируем
             RemoteVehicleState st;
-            if (!_remote.TryGetValue(vehicleId, out st))
-            {
-                st = new RemoteVehicleState { VehicleId = vehicleId };
-                _remote[vehicleId] = st;
-            }
+            if (!_remote.TryGetValue(vehicleId, out st) || st.OwnerId != owner) return;
             st.Push(state);
         }
 
@@ -84,6 +93,11 @@ namespace MscMp.Client.Game
                 w.WriteInt32(vehicleId);
                 w.WriteByte((byte)seat);
             });
+        }
+
+        public void CancelSeat(int vehicleId)
+        {
+            if (LocalSeatVehicleId == vehicleId) LocalSeatVehicleId = -1;
         }
 
         public void NotifyExit(int vehicleId)
@@ -147,8 +161,7 @@ namespace MscMp.Client.Game
             if (!snap.HasValue) return;
             var s = snap.Value;
 
-            // Пассажир в этой машине — мы просто едем, физику не трогаем
-            if (LocalSeatVehicleId == vehicleId) return;
+            // Пассажир следует за локальным сиденьем, поэтому и ему нужен трансформ водителя.
 
             rb.MovePosition(ToUnity(s.Position));
             rb.MoveRotation(ToUnity(s.Rotation));
@@ -207,6 +220,12 @@ namespace MscMp.Client.Game
         private bool _haveSeq;
         private ushort _lastSeq;
         private float _lastPushTime;
+
+        public void Clear()
+        {
+            _head = _count = 0;
+            _haveSeq = false;
+        }
 
         public bool IsStale(float now, float maxAge)
         {

@@ -16,6 +16,7 @@ namespace MscMp.Server
         public float Wallet;                // раздельный кошелёк
         public bool WalletKnown;            // кошелёк восстановлен из сохранённого профиля
         public VitalsState Vitals;          // раздельные виталсы (сервер — источник истины)
+        public bool VitalsKnown;
         public bool Sleeping;
         public bool Dead;
         public bool SaveUploaded;           // залил актуальный сейв при выходе
@@ -50,12 +51,16 @@ namespace MscMp.Server
         private sealed class Profile
         {
             public float Wallet { get; set; }
+            // Legacy profiles have no marker. Preserve their balances, including a real zero.
+            public bool WalletKnown { get; set; } = true;
+            public float[] Vitals { get; set; }
             public int Slot { get; set; } = -1;
         }
 
         private readonly Dictionary<string, Profile> _profiles =
             new Dictionary<string, Profile>(StringComparer.OrdinalIgnoreCase);
         private readonly string _profilesPath;
+        private readonly object _profileWriter = new object();
 
         private float _clockMinutes;
         /// <summary>Время суток в минутах (0..1440).</summary>
@@ -68,7 +73,8 @@ namespace MscMp.Server
         public int ClockAuthorityId = -1;
         /// <summary>Кто симулирует NPC для остальных.</summary>
         public int NpcAuthorityId = -1;
-        /// <summary>Кто владеет состоянием техники (vehicleId -> playerId), -1 = никто. Доступ только под блокировкой.</summary>
+        // Одно пассажирское место на машину, отдельно от водителя.
+        private readonly Dictionary<int, int> _passengers = new Dictionary<int, int>();
         private readonly Dictionary<int, int> _vehicleOwners = new Dictionary<int, int>();
         /// <summary>Кто держит предмет (itemKey -> playerId).</summary>
         private readonly Dictionary<string, int> _itemHolders = new Dictionary<string, int>();
@@ -89,6 +95,16 @@ namespace MscMp.Server
             get { lock (_gate) return _players.Count(p => p.IsConnected); }
         }
 
+        public ServerPlayer FindByToken(uint token)
+        {
+            lock (_gate)
+            {
+                foreach (var p in _players)
+                    if (p.UdpToken == token && p.IsConnected) return p;
+                return null;
+            }
+        }
+
         public List<ServerPlayer> Snapshot()
         {
             lock (_gate) return _players.ToList();
@@ -102,6 +118,11 @@ namespace MscMp.Server
         public List<KeyValuePair<int, int>> SnapshotVehicleOwners()
         {
             lock (_gate) return _vehicleOwners.Where(kv => kv.Value >= 0).ToList();
+        }
+
+        public KeyValuePair<string, int>[] SnapshotItems()
+        {
+            lock (_gate) return _itemHolders.ToArray();
         }
 
         public int GetVehicleOwner(int vehicleId)
@@ -119,6 +140,7 @@ namespace MscMp.Server
             reason = null;
             name = string.IsNullOrEmpty(name) ? "Player" : name.Trim();
             if (name.Length > 32) name = name.Substring(0, 32);
+            ServerPlayer player;
             lock (_gate)
             {
                 int usedSlots = _players.Count(p => p.IsConnected);
@@ -131,6 +153,7 @@ namespace MscMp.Server
 
                 Profile profile;
                 bool known = _profiles.TryGetValue(name, out profile);
+                float[] v = known ? profile.Vitals : null;
                 int slot = -1;
                 if (known && profile.Slot >= 0 && profile.Slot < _options.MaxPlayers
                     && !_players.Any(p => p.IsConnected && p.Slot == profile.Slot))
@@ -138,13 +161,19 @@ namespace MscMp.Server
                 if (slot < 0)
                     slot = Enumerable.Range(0, _options.MaxPlayers).First(s => !_players.Any(p => p.IsConnected && p.Slot == s));
 
-                var player = new ServerPlayer
+                player = new ServerPlayer
                 {
                     Id = _nextPlayerId++,
                     Name = name,
                     Slot = slot,
                     Wallet = known ? profile.Wallet : 0f,
-                    WalletKnown = known,
+                    WalletKnown = known && profile.WalletKnown,
+                    VitalsKnown = v != null && v.Length == 6,
+                    Vitals = v != null && v.Length == 6 ? new VitalsState
+                    {
+                        Fatigue = v[0], Stress = v[1], Hunger = v[2],
+                        Thirst = v[3], Urine = v[4], Dirtiness = v[5],
+                    } : default,
                     Session = session,
                     UdpToken = (uint)System.Security.Cryptography.RandomNumberGenerator.GetInt32(1, int.MaxValue),
                 };
@@ -156,8 +185,9 @@ namespace MscMp.Server
 
                 Log.Info(string.Format("Игрок '{0}' (id={1}, slot={2}{3}) вошёл. Всего: {4}.",
                     player.Name, player.Id, player.Slot, known ? ", профиль восстановлен" : "", usedSlots + 1));
-                return player;
             }
+            SaveProfiles();
+            return player;
         }
 
         /// <summary>Убрать игрока и вернуть освобождённые им объекты.</summary>
@@ -175,8 +205,11 @@ namespace MscMp.Server
                 foreach (var kv in _vehicleOwners.Where(kv => kv.Value == id).ToList())
                 {
                     _vehicleOwners[kv.Key] = -1;
+                    _passengers.Remove(kv.Key);
                     released.Vehicles.Add(kv.Key);
                 }
+                foreach (var kv in _passengers.Where(kv => kv.Value == id).ToList())
+                    _passengers.Remove(kv.Key);
                 foreach (var kv in _itemHolders.Where(kv => kv.Value == id).ToList())
                 {
                     _itemHolders.Remove(kv.Key);
@@ -186,6 +219,7 @@ namespace MscMp.Server
                 if (ClockAuthorityId == id) ClockAuthorityId = _players.FirstOrDefault(q => q.IsConnected)?.Id ?? -1;
                 if (NpcAuthorityId == id) NpcAuthorityId = _players.FirstOrDefault(q => q.IsConnected)?.Id ?? -1;
             }
+            SaveProfiles();
             return released;
         }
 
@@ -197,14 +231,18 @@ namespace MscMp.Server
                 if (vehicleId < 0 || vehicleId >= (int)VehicleId.Count) return false;
                 int cur = _vehicleOwners[vehicleId];
                 owner = cur;
-                if (seat == SeatKind.Driver && (cur == -1 || cur == playerId))
+                if (seat == SeatKind.Driver && !_passengers.ContainsValue(playerId) &&
+                    (cur == playerId || (cur == -1 && !_vehicleOwners.ContainsValue(playerId))))
                 {
                     _vehicleOwners[vehicleId] = playerId;
                     owner = playerId;
                     return true;
                 }
-                // Пассажир не отбирает владение у водителя
-                return cur == playerId;
+                if (seat != SeatKind.Passenger || cur < 0 || cur == playerId ||
+                    _vehicleOwners.ContainsValue(playerId) || _passengers.ContainsValue(playerId) ||
+                    _passengers.ContainsKey(vehicleId)) return false;
+                _passengers[vehicleId] = playerId;
+                return true;
             }
         }
 
@@ -212,7 +250,13 @@ namespace MscMp.Server
         {
             lock (_gate)
             {
+                if (_passengers.TryGetValue(vehicleId, out int passenger) && passenger == playerId)
+                {
+                    _passengers.Remove(vehicleId);
+                    return false; // no change of driver
+                }
                 if (!(_vehicleOwners.TryGetValue(vehicleId, out int cur) && cur == playerId)) return false;
+                _passengers.Remove(vehicleId);
                 _vehicleOwners[vehicleId] = -1;
                 return true;
             }
@@ -250,6 +294,17 @@ namespace MscMp.Server
             }
         }
 
+        public void SetVitals(ServerPlayer player, VitalsState v)
+        {
+            if (!float.IsFinite(v.Fatigue) || !float.IsFinite(v.Stress) || !float.IsFinite(v.Hunger)
+                || !float.IsFinite(v.Thirst) || !float.IsFinite(v.Urine) || !float.IsFinite(v.Dirtiness)) return;
+            lock (_gate)
+            {
+                player.Vitals = v;
+                player.VitalsKnown = true;
+            }
+        }
+
         public void SetSleeping(ServerPlayer p, bool sleeping) { lock (_gate) p.Sleeping = sleeping; }
         public void SetDead(ServerPlayer p, bool dead) { lock (_gate) p.Dead = dead; }
 
@@ -282,14 +337,19 @@ namespace MscMp.Server
                 p.WalletKnown = true;
                 RememberProfile(p);
             }
+            SaveProfiles();
         }
 
         // ---------- профили ----------
 
         private void RememberProfile(ServerPlayer p)
         {
-            _profiles[p.Name] = new Profile { Wallet = p.Wallet, Slot = p.Slot };
-            SaveProfiles();
+            var v = p.Vitals;
+            _profiles[p.Name] = new Profile
+            {
+                Wallet = p.Wallet, WalletKnown = p.WalletKnown, Slot = p.Slot,
+                Vitals = p.VitalsKnown ? new[] { v.Fatigue, v.Stress, v.Hunger, v.Thirst, v.Urine, v.Dirtiness } : null,
+            };
         }
 
         private void LoadProfiles()
@@ -299,7 +359,7 @@ namespace MscMp.Server
                 if (!File.Exists(_profilesPath)) return;
                 var data = JsonSerializer.Deserialize<Dictionary<string, Profile>>(File.ReadAllText(_profilesPath));
                 if (data == null) return;
-                foreach (var kv in data) _profiles[kv.Key] = kv.Value;
+                foreach (var kv in data) if (kv.Value != null) _profiles[kv.Key] = kv.Value;
                 Log.Info("Профили игроков загружены: " + _profiles.Count);
             }
             catch (Exception e)
@@ -312,10 +372,16 @@ namespace MscMp.Server
         {
             try
             {
-                Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(_profilesPath)));
-                string tmp = _profilesPath + ".tmp";
-                File.WriteAllText(tmp, JsonSerializer.Serialize(_profiles));
-                File.Move(tmp, _profilesPath, true);
+                // Serialize writers, taking the latest immutable profile values under the world lock.
+                lock (_profileWriter)
+                {
+                    Dictionary<string, Profile> snapshot;
+                    lock (_gate) snapshot = new Dictionary<string, Profile>(_profiles);
+                    Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(_profilesPath)));
+                    string tmp = _profilesPath + ".tmp";
+                    File.WriteAllText(tmp, JsonSerializer.Serialize(snapshot));
+                    File.Move(tmp, _profilesPath, true);
+                }
             }
             catch (Exception e)
             {
