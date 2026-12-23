@@ -72,9 +72,13 @@ namespace UnityEngine
     public class AudioListener : Behaviour { }
     public class Collider : Behaviour { }
     public class Animator : Behaviour { public void SetBool(string p, bool v) { } public void SetFloat(string p, float v) { } }
-    public enum KeyCode { Return, F, F5, F4, Escape, KeypadEnter }
+    public enum KeyCode { Return, F, F5, F4, Escape, KeypadEnter, T }
     public static class Debug { public static void Log(string s) { } }
-    public static class Input { public static bool GetKeyDown(KeyCode k) => false; }
+    public static class Input
+    {
+        public static KeyCode? Pressed;
+        public static bool GetKeyDown(KeyCode k) => Pressed == k;
+    }
     public static class Application { public static string persistentDataPath => Environment.GetEnvironmentVariable("USERPROFILE"); }
     public struct Rect { public Rect(float x, float y, float w, float h) { } }
     public class Screen { public static int width, height; }
@@ -102,9 +106,10 @@ namespace MscMp.Client.Ui
     public class ChatOverlay
     {
         public Action<string> OnSend; public bool Typing;
-        public void CloseInput() { }
-        public void OpenInput() { }
-        public void SubmitInput() { }
+        public void CloseInput() => Typing = false;
+        public void OpenInput() => Typing = true;
+        public void SubmitInput() { Submissions++; CloseInput(); }
+        public int Submissions;
         public void Draw() { }
         public void AddMessage(string a, string b) { }
     }

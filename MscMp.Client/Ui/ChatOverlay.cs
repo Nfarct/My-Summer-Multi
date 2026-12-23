@@ -33,7 +33,7 @@ namespace MscMp.Client.Ui
             if (_messages.Count > MaxMessages * 3) _messages.RemoveRange(0, MaxMessages);
         }
 
-        /// <summary>Return нажат — начать печатать.</summary>
+        /// <summary>Открыть поле ввода чата.</summary>
         public void OpenInput()
         {
             if (_closedFrame == Time.frameCount) return;
@@ -77,8 +77,8 @@ namespace MscMp.Client.Ui
                 y -= 22;
             }
 
-            // Поле ввода
-            if (Typing)
+            // Пропускаем кадр открытия, чтобы клавиша чата не попала в текст.
+            if (Typing && Time.frameCount != _openedFrame)
             {
                 float width = Mathf.Min(500f, Screen.width - 180f);
                 if (GUI.Button(new Rect(14 + width, Screen.height - 32, 82, 24), "Отправить"))
@@ -96,8 +96,7 @@ namespace MscMp.Client.Ui
                 GUI.FocusControl("mscmp_chat");
 
                 if (Event.current.type == EventType.KeyDown &&
-                    (Event.current.keyCode == KeyCode.Return || Event.current.keyCode == KeyCode.KeypadEnter) &&
-                    Time.frameCount != _openedFrame)
+                    (Event.current.keyCode == KeyCode.Return || Event.current.keyCode == KeyCode.KeypadEnter))
                 {
                     SubmitInput();
                     Event.current.Use();
