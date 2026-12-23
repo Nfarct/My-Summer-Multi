@@ -24,6 +24,8 @@ namespace MscMp.Client.Game
         private readonly List<PlayMakerFSM> _bolts = new List<PlayMakerFSM>();
         private readonly List<FsmInt> _stages = new List<FsmInt>();
         private byte[] _values, _target;
+        private PlayMakerFSM[] _engineTriggers;
+
         private float _deadline, _readAfter;
         private byte _car;
         private Socket _pending;
@@ -36,7 +38,47 @@ namespace MscMp.Client.Game
         private Joint _settlingJoint;
         private float _force, _torque, _restoreAt;
         internal bool Dirty { get; private set; }
+        internal bool Pending { get { return _pending != null; } }
         internal bool Installed { get { return CurrentCar() != 0; } }
+
+        // The block has no Removal FSM. Its three screws live on the
+        // subframe. Turning the first screw makes BoltCheck attach the engine.
+        private static PartMount Engine(GameObject block, PlayMakerFSM check)
+        {
+            var pivot = Variable(check, "Pivot");
+            var car = VehicleRegistry.Get((int)VehicleId.Satsuma);
+            if (pivot == null || car == null || !pivot.transform.IsChildOf(car.transform)) return null;
+            var frame = pivot.transform.parent.Find("_Motor");
+            if (frame == null) return null;
+            var mount = new PartMount(block, check);
+            var triggers = new List<PlayMakerFSM>();
+            foreach (var f in frame.GetComponentsInChildren<PlayMakerFSM>(true))
+            {
+                if (f.FsmName == "Assembly") triggers.Add(f);
+                if (f.FsmName != "Screw" || Variable(f, "PartAssembled") != block) continue;
+                var stage = f.Fsm.Variables.FindFsmInt("Stage");
+                if (stage == null) return null;
+                mount._bolts.Add(f);
+                mount._stages.Add(stage);
+            }
+            if (mount._bolts.Count != 3 || triggers.Count != 3) return null;
+            mount._values = new byte[3];
+            mount._engineTriggers = triggers.ToArray();
+            mount._sockets[1] = new Socket { Car = 1, Parent = pivot, Assembly = check };
+            return mount;
+        }
+
+        private void AlignEngine()
+        {
+            var pivot = _pending.Parent.transform;
+            _part.transform.position = pivot.position;
+            _part.transform.rotation = pivot.rotation;
+            foreach (var trigger in _engineTriggers)
+                if (trigger.isActiveAndEnabled && trigger.ActiveStateName != "Ready") trigger.SendEvent("ASSEMBLE");
+            for (int i = 0; i < _bolts.Count && _pending != null; i++)
+                if (_target[i] > 0 && _stages[i].Value == 0 && _bolts[i].isActiveAndEnabled &&
+                    _bolts[i].ActiveStateName == "Idle") _bolts[i].SendEvent("TIGHTEN");
+        }
 
         private static GameObject Variable(PlayMakerFSM f, string name)
         {
@@ -150,6 +192,20 @@ namespace MscMp.Client.Game
                 }
         }
 
+        internal static IEnumerable<GameObject> DatabaseParts()
+        {
+            // Several scenes also contain a different root named Database.
+            var group = GameObject.Find("Database/DatabaseMotor");
+            if (group == null) yield break;
+            var db = group.transform.parent.gameObject;
+            foreach (var f in db.GetComponentsInChildren<PlayMakerFSM>(true))
+            {
+                if (f.FsmName != "Data" || f.transform.parent == null || f.transform.parent.parent != db.transform) continue;
+                var part = Variable(f, "ThisPart");
+                if (part != null && part.GetComponent<PlayMakerFSM>() != null) yield return part;
+            }
+        }
+
         private static void ScanCar(List<Socket> list, GameObject car, byte number)
         {
             if (car == null) return;
@@ -164,17 +220,103 @@ namespace MscMp.Client.Game
             }
         }
 
+        // A loose engine is a tree of parts. Its sockets are under the block,
+        // crankshaft, head etc., outside both car hierarchies. Follow only the
+        // removal FSM's local trigger, with a pivot on a registered component.
+        private static Socket ComponentSocket(GameObject part, PlayMakerFSM removal,
+            HashSet<GameObject> registered, Dictionary<GameObject, GameObject> copies)
+        {
+            var trigger = Variable(removal, "Trigger");
+            if (trigger == null) return null;
+            var root = trigger.transform;
+            while (root != null && !registered.Contains(root.gameObject)) root = root.parent;
+            if (root == null || root.gameObject == part) return null;
+            bool second = part.name.EndsWith("_MP2", System.StringComparison.Ordinal);
+            if (second && !root.name.EndsWith("_MP2", System.StringComparison.Ordinal))
+            {
+                GameObject copy;
+                if (!copies.TryGetValue(root.gameObject, out copy) || copy == null) return null;
+                var counterpart = Counterpart(trigger.transform, root, copy.transform);
+                if (counterpart == null) return null;
+                root = copy.transform;
+                trigger = counterpart.gameObject;
+            }
+            if (second != root.name.EndsWith("_MP2", System.StringComparison.Ordinal)) return null;
+            var db = Variable(removal, "db_ThisPart");
+            // Headers and the carburetor reference a group of mutually
+            // exclusive triggers. Select only the child for this database row.
+            foreach (var f in trigger.GetComponentsInChildren<PlayMakerFSM>(true))
+            {
+                if (f.FsmName != "Assembly") continue;
+                var parent = Variable(f, "Parent");
+                var value = f.Fsm.Variables.FindFsmGameObject("Part");
+                if (parent == null || value == null || !parent.transform.IsChildOf(root)) continue;
+                if (db == null || (db != Variable(f, "db_ThisPart") &&
+                    db != Variable(f, "db_ThisPart1") && db != Variable(f, "db_ThisPart2"))) continue;
+                if (second)
+                {
+                    // A cloned cover may still point to the original flywheel's
+                    // masked bolts. Remap local references, not database globals.
+                    foreach (var owner in part.GetComponents<PlayMakerFSM>())
+                        foreach (var local in owner.Fsm.Variables.GameObjectVariables)
+                        {
+                            if (local.Value == null) continue;
+                            var node = local.Value.transform;
+                            for (var ancestor = node; ancestor != null; ancestor = ancestor.parent)
+                            {
+                                GameObject destination;
+                                if (!copies.TryGetValue(ancestor.gameObject, out destination)) continue;
+                                var mapped = Counterpart(node, ancestor, destination.transform);
+                                if (mapped != null) local.Value = mapped.gameObject;
+                                break;
+                            }
+                        }
+                    removal.Fsm.Variables.FindFsmGameObject("Trigger").Value = trigger;
+                    foreach (var name in new[] { "Part1", "Part2" })
+                    {
+                        var variant = f.Fsm.Variables.FindFsmGameObject(name);
+                        GameObject copy;
+                        if (variant != null && variant.Value != null && copies.TryGetValue(variant.Value, out copy))
+                            variant.Value = copy;
+                    }
+                }
+                return new Socket { Assembly=f, Parent=parent, Part=value,
+                    Database=db, Car=(byte)(second ? 2 : 1) };
+            }
+            return null;
+        }
+
         internal static Dictionary<GameObject, PartMount> Scan(IEnumerable<GameObject> objects)
         {
             var list = new List<Socket>();
             ScanCar(list, VehicleRegistry.Get((int)VehicleId.Satsuma), 1);
             ScanCar(list, VehicleRegistry.Get((int)VehicleId.Satsuma2), 2);
             var results = new Dictionary<GameObject, PartMount>();
-            foreach (var go in objects)
+            var registered = new HashSet<GameObject>(objects);
+            var copies = new Dictionary<GameObject, GameObject>();
+            for (int i = 0; i < PartsDoubler.Originals.Count && i < PartsDoubler.Clones.Count; i++)
+            {
+                var original = PartsDoubler.Originals[i].Value;
+                var copy = PartsDoubler.Clones[i].Value;
+                if (original != null && copy != null && copy.name == original.name + "_MP2")
+                    copies[original] = copy;
+            }
+            foreach (var go in registered)
             {
                 if (go == null) continue;
                 foreach (var removal in go.GetComponents<PlayMakerFSM>())
                 {
+                    if (go.name == "block(Clone)" && removal.FsmName == "BoltCheck")
+                    {
+                        var engine = Engine(go, removal);
+                        if (engine == null) continue;
+                        var watcher = go.GetComponent<MountListener>() ?? go.AddComponent<MountListener>();
+                        watcher.Mount = engine;
+                        engine._car = engine.CurrentCar();
+                        engine.ReadStages();
+                        results[go] = engine;
+                        break;
+                    }
                     if (removal.FsmName != "Removal") continue;
                     var db = Variable(removal, "db_ThisPart");
                     PartMount mount = null;
@@ -184,7 +326,13 @@ namespace MscMp.Client.Game
                         if (mount == null) mount = new PartMount(go, removal);
                         mount._sockets[slot.Car] = slot;
                     }
-                    if (mount == null) continue;
+                    if (mount == null)
+                    {
+                        var component = ComponentSocket(go, removal, registered, copies);
+                        if (component == null) continue;
+                        mount = new PartMount(go, removal);
+                        mount._sockets[component.Car] = component;
+                    }
                     mount.BindSecondCar();
                     var listener = go.GetComponent<MountListener>();
                     if (listener == null) listener = go.AddComponent<MountListener>();
@@ -229,8 +377,12 @@ namespace MscMp.Client.Game
             var slot = _pending;
             _pending = null;
             _target = null;
-            if (slot.Part.Value != _part || _part == null || CurrentCar() != 0) return;
-            slot.Part.Value = _previous;
+            if (_part == null || CurrentCar() != 0) return;
+            if (_engineTriggers == null)
+            {
+                if (slot.Part.Value != _part) return;
+                slot.Part.Value = _previous;
+            }
             var rb = _part.GetComponent<Rigidbody>();
             if (rb == null) return;
             _part.transform.position = rb.position = _position;
@@ -282,7 +434,13 @@ namespace MscMp.Client.Game
         {
             RestoreJoint();
             var car = CurrentCar();
-            _removal.SendEvent("REMOVE");
+            // The clutch cover interprets REMOVE outside "Mouse over" as
+            // a request to check the gearbox. Replay the native removal state
+            // when the other player has already detached this specific part.
+            if (!_part.name.StartsWith("clutch cover plate(", System.StringComparison.Ordinal) ||
+                _removal.Fsm.GetState("Gearbox 2") == null ||
+                !SceneState.Enter(_removal, "Remove part"))
+                _removal.SendEvent("REMOVE");
             if (CurrentCar() == 0) ReleaseLatch(car);
         }
 
@@ -304,11 +462,14 @@ namespace MscMp.Client.Game
             {
                 if (car != _pending.Car)
                 {
-                    if (Time.time >= _pendingUntil) Rollback();
+                    if (Time.time >= _pendingUntil || _removeAfterMount && _engineTriggers != null) Rollback();
+                    else if (_engineTriggers != null) AlignEngine();
                     return;
                 }
                 _pending = null;
-                if (_removeAfterMount)
+                if (_removeAfterMount && _engineTriggers != null)
+                    _target = new byte[_values.Length];
+                else if (_removeAfterMount)
                 {
                     Detach();
                     _target = null;
@@ -376,6 +537,14 @@ namespace MscMp.Client.Game
             byte current = CurrentCar();
             if (car == 0)
             {
+                if (current != 0 && _engineTriggers != null)
+                {
+                    // BoltCheck removes the assembly after the last screw.
+                    _target = new byte[_values.Length];
+                    _deadline = Time.time + 5f;
+                    Dirty = false;
+                    return;
+                }
                 if (current != 0) Detach();
             }
             else if (current != car)
@@ -391,12 +560,21 @@ namespace MscMp.Client.Game
                 _wasKinematic = rb.isKinematic;
                 _position = rb.position;
                 _rotation = rb.rotation;
-                _previous = slot.Part.Value;
+                if (_engineTriggers == null) _previous = slot.Part.Value;
                 if (!rb.isKinematic) rb.velocity = rb.angularVelocity = Vector3.zero;
                 rb.isKinematic = true;
                 var pivot = slot.Parent.transform;
                 _part.transform.position = rb.position = pivot.position;
                 _part.transform.rotation = rb.rotation = pivot.rotation;
+                if (_engineTriggers != null)
+                {
+                    _target = stages;
+                    _pendingUntil = Time.time + 3f;
+                    _deadline = Time.time + 6f;
+                    Dirty = false;
+                    AlignEngine();
+                    return;
+                }
                 slot.Part.Value = _part;
                 slot.Assembly.SendEvent("ASSEMBLE");
                 StabilizeJoint();

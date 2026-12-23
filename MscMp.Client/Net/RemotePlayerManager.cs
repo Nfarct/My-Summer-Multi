@@ -8,12 +8,17 @@ namespace MscMp.Client.Game
     /// <summary>Управляет аватарами удалённых игроков и их состояниями.</summary>
     public sealed class RemotePlayerManager
     {
+        internal static readonly string[] Models = { "Авто", "Kale", "Alpo", "Julli", "Rauno", "Kristian", "Unto" };
+
         private sealed class RemotePlayer
         {
             public int Id;
             public string Name;
             public GameObject Avatar;
             public Animation Motion;
+            public AvatarPose Pose;
+            public byte Model, Outfit, Tint;
+            public float Delay = .1f;
             public bool? Walking;
             public Transform Hand;
             public GameObject Tool;
@@ -26,6 +31,8 @@ namespace MscMp.Client.Game
 
         private readonly Dictionary<int, RemotePlayer> _players = new Dictionary<int, RemotePlayer>();
 
+        public int Missing { get; private set; }
+        public int Received { get; private set; }
         public int Count { get { return _players.Count; } }
 
         public void Reset()
@@ -33,6 +40,7 @@ namespace MscMp.Client.Game
             foreach (var p in _players.Values)
                 DestroyAvatar(p);
             _players.Clear();
+            Received = Missing = 0;
         }
 
         public void AddPlayer(int id, string name)
@@ -46,6 +54,36 @@ namespace MscMp.Client.Game
         {
             RemotePlayer p;
             return _players.TryGetValue(id, out p) ? p.Name : null;
+        }
+
+        // Called once per second while F8 is open, never in the render loop.
+        internal string DescribePeers()
+        {
+            var text = new System.Text.StringBuilder();
+            int rows = 0;
+            foreach (var p in _players.Values)
+            {
+                if (++rows > 7) break;
+                text.Append("\n").Append(p.Name).Append("   ");
+                if (p.Dead) { text.Append("погиб"); continue; }
+                if (p.Buffer.Count == 0) { text.Append("ждём координаты"); continue; }
+                var last = p.Buffer[p.Buffer.Count - 1];
+                float age = Time.time - last.Time;
+                if (age >= 1f)
+                {
+                    text.AppendFormat("нет новых координат {0:0.0} с", age);
+                    continue;
+                }
+                var pos = last.State.Position;
+                if (GameAccess.Player != null)
+                    text.AppendFormat("{0:0} м   ", Vector3.Distance(GameAccess.Player.transform.position,
+                        new Vector3(pos.X, pos.Y, pos.Z)));
+                bool passenger = (last.State.Flags & PlayerFlags.Sit) != 0;
+                int seat = passenger ? last.State.Seat - 1 : p.VehicleId;
+                if (seat >= 0) text.Append(passenger ? "пассажир " : "водитель ").Append((VehicleId)seat);
+                else text.Append((last.State.Flags & PlayerFlags.Crouch) != 0 ? "присел" : "пешком");
+            }
+            return text.ToString();
         }
 
         public void RemovePlayer(int id)
@@ -66,7 +104,7 @@ namespace MscMp.Client.Game
         public void NotifyExitVehicle(int playerId, int vehicleId)
         {
             RemotePlayer p;
-            if (_players.TryGetValue(playerId, out p) && p.VehicleId == vehicleId) p.VehicleId = -1;
+            if (_players.TryGetValue(playerId, out p) && (vehicleId < 0 || p.VehicleId == vehicleId)) p.VehicleId = -1;
         }
 
         public void HandleState(int playerId, PlayerNetState state)
@@ -74,8 +112,28 @@ namespace MscMp.Client.Game
             RemotePlayer p;
             if (!_players.TryGetValue(playerId, out p)) return;
 
+            if (p.Dead) return;
             int count = p.Buffer.Count;
+            if (count != 0 && Time.time - p.Buffer[count - 1].Time > 1f)
+            {
+                p.Buffer.Clear();
+                count = 0;
+            }
             if (count != 0 && (short)(state.Sequence - p.Buffer[count - 1].State.Sequence) <= 0) return;
+            if (count != 0)
+            {
+                var prev = p.Buffer[count-1];
+                int delta = (ushort)(state.Sequence - prev.State.Sequence);
+                if (delta > 1 && delta < 200) Missing += delta - 1;
+                float gap = Time.time - prev.Time;
+                var a = prev.State.Position;
+                var b = state.Position;
+                float dx = b.X - a.X, dy = b.Y - a.Y, dz = b.Z - a.Z;
+                // Don't animate a respawn or teleport through walls.
+                if (dx*dx + dy*dy + dz*dz > 25f*25f) p.Buffer.Clear();
+                else p.Delay += .08f * (Mathf.Min(.2f, .09f + Mathf.Abs(gap - 1f/15f)) - p.Delay);
+            }
+            Received++;
             p.Buffer.Add(new SamplePoint { Time = Time.time, State = state });
             if (p.Buffer.Count > 20) p.Buffer.RemoveAt(0);
         }
@@ -90,25 +148,37 @@ namespace MscMp.Client.Game
         {
             RemotePlayer p;
             if (!_players.TryGetValue(playerId, out p)) return;
+            if (p.Dead == dead) return;
             p.Dead = dead;
-            if (p.Avatar != null) p.Avatar.SetActive(!dead && p.VehicleId < 0 && p.Buffer.Count > 0);
+            p.Buffer.Clear();
+            if (p.Avatar != null) p.Avatar.SetActive(false);
         }
 
         public void Update(float dt)
         {
-            float renderTime = Time.time - 0.1f;
             foreach (var p in _players.Values)
             {
                 // Не показываем аватар в точке локального игрока до первого пакета.
-                if (p.VehicleId >= 0 || p.Dead || GameAccess.Player == null)
+                if (p.Dead || GameAccess.Player == null)
                 {
                     if (p.Avatar != null) p.Avatar.SetActive(false);
                     continue;
                 }
 
-                var snap = Sample(p.Buffer, renderTime);
+                var snap = Sample(p.Buffer, Time.time - p.Delay);
                 if (!snap.HasValue) continue;
                 var s = snap.Value;
+                if (Time.time - p.Buffer[p.Buffer.Count - 1].Time > .6f)
+                {
+                    // Hold the last position on a stalled link without looping
+                    // walking, mid-air or wrench-turn animations indefinitely.
+                    s.Speed = 0;
+                    s.Flags &= ~PlayerFlags.Airborne;
+                    s.AnimationId &= 127;
+                }
+                if (p.Avatar != null && (p.Model != s.Model || p.Outfit != s.Outfit || p.Tint != s.Tint))
+                    DestroyAvatar(p);
+                p.Model = s.Model; p.Outfit = s.Outfit; p.Tint = s.Tint;
                 if (p.Avatar == null) CreateAvatar(p);
                 p.Avatar.transform.position = new Vector3(s.Position.X, s.Position.Y, s.Position.Z);
                 p.Avatar.transform.rotation = new Quaternion(s.Rotation.X, s.Rotation.Y, s.Rotation.Z, s.Rotation.W);
@@ -130,7 +200,13 @@ namespace MscMp.Client.Game
                     float turn = (s.AnimationId & 128) != 0 ? 35f * Mathf.Sin(Time.time * 22f) : 0f;
                     p.Tool.transform.localRotation = Quaternion.Euler(0, 0, turn);
                 }
-                bool walking = s.Speed > 0.15f;
+                bool passenger = (s.Flags & PlayerFlags.Sit) != 0;
+                int seat = passenger ? s.Seat - 1 : p.VehicleId;
+                bool sitting = passenger || seat >= 0;
+                if (p.Pose != null) p.Pose.Show(s, seat, passenger);
+                bool walking = !sitting && s.Speed > 0.15f && (s.Flags & PlayerFlags.Airborne) == 0;
+                if (p.Motion != null && walking && p.Motion.GetClip("fat_walk")!=null)
+                    p.Motion["fat_walk"].speed = Mathf.Min(2.1f,Mathf.Max(.65f,s.Speed*.52f));
                 if (p.Motion != null && p.Walking != walking)
                 {
                     p.Walking = walking;
@@ -181,6 +257,7 @@ namespace MscMp.Client.Game
                 UnityEngine.Object.Destroy(p.Avatar);
             }
             p.Avatar = null;
+            p.Pose = null;
             p.Motion = null;
             p.Hand = null;
             p.Tool = null;
@@ -197,6 +274,14 @@ namespace MscMp.Client.Game
             }
         }
 
+        internal static GameObject Preview(byte model, byte outfit, byte tint, int id)
+        {
+            var p = new RemotePlayer { Model=model, Outfit=outfit, Tint=tint, Name="Preview", Id=Math.Max(id,0) };
+            CreateAvatar(p);
+            p.Avatar.SetActive(true);
+            return p.Avatar;
+        }
+
         private static void CreateAvatar(RemotePlayer p)
         {
             // PLAYER — контроллер от первого лица. Инструменты (2Spanner и др.)
@@ -207,9 +292,12 @@ namespace MscMp.Client.Game
             Transform model = null;
             if (walkers != null)
             {
-                for (int i = 0; i < walkers.childCount; i++)
+                if (p.Model > 0 && p.Model < Models.Length)
+                    model = walkers.Find(Models[p.Model] + "/Pivot/Char");
+                for (int i = 0; model == null && i < walkers.childCount; i++)
                 {
-                    model = walkers.GetChild((p.Id % walkers.childCount + i) % walkers.childCount).Find("Pivot/Char");
+                    int index = p.Model == 0 ? p.Id : p.Model - 1;
+                    model = walkers.GetChild((index + i) % walkers.childCount).Find("Pivot/Char");
                     if (model != null && model.Find("bodymesh") != null) break;
                     model = null;
                 }
@@ -247,6 +335,8 @@ namespace MscMp.Client.Game
             p.Hand = visual.transform.Find("skeleton/pelvis/spine_middle/spine_upper/collar_right/shoulder_right/arm_right/hand_right");
             var skeleton = visual.transform.Find("skeleton");
             p.Motion = skeleton == null ? null : skeleton.gameObject.GetComponent<Animation>();
+            p.Pose = root.AddComponent<AvatarPose>();
+            p.Pose.Bind(visual, p.Outfit, p.Tint);
             visual.SetActive(true);
             MscMpClient.LogLine("Аватар игрока " + p.Id + " создан по сетевым координатам.");
         }

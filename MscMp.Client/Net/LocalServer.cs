@@ -18,7 +18,24 @@ namespace MscMp.Client.Net
         public bool Stopping { get; private set; }
         public string Status { get; private set; }
 
-        public void Start(string assets, string data, string password)
+        internal static ProcessStartInfo LaunchOptions(string exe, string data, string password, bool sharedCar)
+        {
+            var start = new ProcessStartInfo(exe, sharedCar ? "--local-host --shared-car" : "--local-host")
+            {
+                UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardInput = true, RedirectStandardOutput = true,
+                WorkingDirectory = data,
+                StandardOutputEncoding = new System.Text.UTF8Encoding(false)
+            };
+            start.EnvironmentVariables["MSCMP_DATA"] = data;
+            start.EnvironmentVariables["MSCMP_WORLD"] = sharedCar ? "world-shared" : "world";
+            start.EnvironmentVariables["MSCMP_PASSWORD"] = password;
+            start.EnvironmentVariables["MSCMP_TCP_PORT"] = "17877";
+            start.EnvironmentVariables["MSCMP_UDP_PORT"] = "17878";
+            return start;
+        }
+
+        public void Start(string assets, string data, string password, bool sharedCar)
         {
             if (Active) return;
             string exe = Path.Combine(Path.Combine(assets, "Server"), "MscMp.Server.exe");
@@ -28,18 +45,7 @@ namespace MscMp.Client.Net
             Directory.CreateDirectory(data);
             _logPath = Path.Combine(data, "server.log");
             _log = new StreamWriter(_logPath, false) { AutoFlush = true };
-            var start = new ProcessStartInfo(exe, "--local-host")
-            {
-                UseShellExecute = false, CreateNoWindow = true,
-                RedirectStandardInput = true, RedirectStandardOutput = true,
-                WorkingDirectory = data,
-                StandardOutputEncoding = new System.Text.UTF8Encoding(false)
-            };
-            start.EnvironmentVariables["MSCMP_DATA"] = data;
-            start.EnvironmentVariables["MSCMP_WORLD"] = "world";
-            start.EnvironmentVariables["MSCMP_PASSWORD"] = password;
-            start.EnvironmentVariables["MSCMP_TCP_PORT"] = "17877";
-            start.EnvironmentVariables["MSCMP_UDP_PORT"] = "17878";
+            var start = LaunchOptions(exe, data, password, sharedCar);
             var child = new Process { StartInfo = start };
             _ready = false;
             Lobby = "Создаётся лобби Porthole…";

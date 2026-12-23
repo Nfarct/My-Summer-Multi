@@ -13,7 +13,7 @@ using MscMp.Client.Save;
 using MscMp.Client.Game;
 using UnityEngine;
 
-class Review
+partial class Review
 {
     const BindingFlags Private = BindingFlags.Instance | BindingFlags.NonPublic;
     const int Boat = (int)VehicleId.Boat;
@@ -50,6 +50,7 @@ class Review
         var players = new RemotePlayerManager();
         UnityEngine.Object.LastSource = null;
         players.AddPlayer(10, "Other");
+        Check(players.DescribePeers().Contains("ждём координаты"), "F8 отличает загружающегося игрока от игрока рядом");
         players.Update(0.1f);
         Check(UnityEngine.Object.LastSource == null, "Аватар ждёт первого пакета с координатами");
         var state = PlayerNetState.Create();
@@ -62,10 +63,42 @@ class Review
             "Аватар активен в полученной позиции");
         players.NotifyEnterVehicle(10, Boat);
         players.Update(0.1f);
-        Check(!root.activeSelf, "Водитель скрыт в транспорте");
+        Check(root.activeSelf, "Водитель остаётся виден в транспорте");
+        Check(players.DescribePeers().Contains("водитель Boat"), "F8 показывает водителя лодки");
         players.NotifyExitVehicle(10, Boat);
         players.Update(0.1f);
         Check(root.activeSelf, "После выхода из транспорта игрок снова виден");
+        float now = Time.time;
+        Time.time += 2;
+        Check(players.DescribePeers().Contains("нет новых координат"), "F8 предупреждает об остановке сетевых координат");
+        state.Sequence++;
+        state.Position = new NetVector3(10, 0, 7);
+        players.HandleState(10, state);
+        Time.time += .08f;
+        state.Sequence++;
+        state.Position = new NetVector3(500, 0, 7);
+        players.HandleState(10, state);
+        players.Update(.08f);
+        Check(root.transform.position.x == 500 && !players.DescribePeers().Contains("нет новых координат"),
+            "После телепорта нет перелёта аватара через карту, координаты восстановились");
+        Time.time += 2;
+        state.Sequence = 0;
+        state.Position = new NetVector3(14, 0, 7);
+        players.HandleState(10, state);
+        players.Update(.08f);
+        Check(root.transform.position.x == 14, "После долгой паузы аватар принимает новую нумерацию поз");
+        players.HandleDeath(10, true);
+        state.Sequence = 3;
+        players.HandleState(10, state);
+        players.HandleDeath(10, false);
+        players.Update(.08f);
+        Check(!root.activeSelf, "Старая поза не появляется после возрождения до новых координат");
+        state.Sequence = 4;
+        state.Position = new NetVector3(15, 0, 7);
+        players.HandleState(10, state);
+        players.Update(.08f);
+        Check(root.activeSelf && root.transform.position.x == 15, "Первая свежая поза после возрождения применяется сразу");
+        Time.time = now;
         players.RemovePlayer(10);
         Check(!root.activeSelf && players.Count == 0, "После выхода с сервера аватар исчезает");
         GameObject.scene.Remove("HUMANS");
@@ -80,6 +113,7 @@ class Review
         var items = new GameObject("ITEMS");
         items.transform.Children.Add(local.name, local.transform);
         GameObject.scene.Add("ITEMS", items);
+        local.transform.rotation = new Quaternion(0,0,0,1);
         sender.RegisterScene();
         GameObject.scene.Remove("ITEMS");
         receiver.Register(remote, key);
@@ -103,6 +137,7 @@ class Review
             sender.Update(0.1f);
             Await(() => {
                 if (next.ElapsedMilliseconds > 80) { sender.Update(0.1f); next.Restart(); }
+                receiver.Update(.016f);
                 return remote.Body.position.x == x;
             }, a, b);
         }
@@ -122,6 +157,12 @@ class Review
             "Конечная позиция доставлена по TCP, запоздалый UDP игнорируется");
         receiver.HandleRemoteClaim(key, a.PlayerId);
         receiver.HandleRemoteTransform(key, new Vector3(12,0,0), default, a.PlayerId);
+        float oldTime = Time.time;
+        receiver.HandleRemoteTransform(key, new Vector3(12, 0, 0), default, a.PlayerId, 120);
+        Time.time += 2;
+        receiver.HandleRemoteTransform(key, new Vector3(13, 0, 0), default, a.PlayerId, 0);
+        Check(remote.Body.position.x == 13, "Предмет обновляет позицию после паузы и сброса нумерации пакетов");
+        Time.time = oldTime;
         receiver.Reset();
         Check(!remote.Body.isKinematic, "При разрыве связи физика предмета восстанавливается");
         remote.Body.isKinematic = true;
@@ -200,6 +241,60 @@ class Review
         }
         finally { raw.Disconnect(); }
         Await(() => world.PlayerCount == 2, sender, observer);
+        // Detach, then drop elsewhere. A joining client may still have the
+        // installed part from an older base save.
+        sender.SendTcp(MsgType.ItemClaim, w => w.WriteString(seat));
+        sender.SendTcp(MsgType.ItemTransform, w =>
+        {
+            w.WriteString(seat);
+            for (int i = 0; i < 7; i++) w.WriteSingle(i == 6 ? 1f : 0f);
+            w.WriteByte(1).WriteByte(0).WriteByte(1).WriteByte(0);
+        });
+        sender.SendTcp(MsgType.ItemRelease, w =>
+        {
+            w.WriteString(seat).WriteSingle(23);
+            for (int i = 1; i < 7; i++) w.WriteSingle(i == 6 ? 1f : 0f);
+        });
+        bool ordered = false;
+        void Sync(MsgType type, PacketReader packet) { if (type == MsgType.Pong) ordered = true; }
+        sender.OnMessage += Sync;
+        sender.SendTcp(MsgType.Ping, w => w.WriteInt64(901));
+        Await(() => ordered, sender, observer);
+        sender.OnMessage -= Sync;
+        var post = new MscMpClient();
+        Call(post, "InitComponents");
+        var again = Field<MpConnection>(post, "_conn");
+        try
+        {
+            again.Connect("127.0.0.1", tcp, udp, "Late", "");
+            Await(() => again.IsConnected && !Field<bool>(post, "_pendingSaveRequest"), sender, observer, again);
+            var items = Field<ItemSync>(post, "_items");
+            var remote = new GameObject("seat driver") { Body = new Rigidbody() };
+            items.Register(remote, seat);
+            var index = Field<System.Collections.IDictionary>(items, "_items");
+            var entry = index[seat];
+            var mount = new PartMount { Installed = true };
+            entry.GetType().GetField("Mount").SetValue(entry, mount);
+            items.Update(.1f);
+            Check(!mount.Installed, "При входе старая копия сиденья снимается с машины");
+            Check(remote.Body.position.x == 23, "Снятое сиденье появляется там, где его оставили после переноса");
+            mount.Pending = true;
+            items.HandleRemoteTransform(seat, new Vector3(88, 0, 0), new Quaternion());
+            Check(remote.Body.position.x == 23, "Запоздалая позиция руки не сдвигает деталь во время установки");
+            remote.transform.parent = GameAccess.Player.transform;
+            items.Update(.1f);
+            Check(!(bool)entry.GetType().GetField("ClaimPending").GetValue(entry), "Ожидающая крепления деталь не требует владения");
+            mount.Installed = true;
+            mount.Pending = false;
+            items.Update(.1f);
+            Check(!(bool)entry.GetType().GetField("ClaimPending").GetValue(entry), "Перенос узла не запрашивает владение каждой установленной деталью");
+            remote.transform.parent = null;
+            mount.Installed = false;
+            items.HandleRemoteTransform(seat, new Vector3(29, 0, 0), new Quaternion());
+            Check(remote.Body.position.x == 29, "После отмены установки свободная деталь снова перемещается");
+        }
+        finally { again.Disconnect(); }
+        Await(() => world.PlayerCount == 2, sender, observer);
     }
 
     static int Main()
@@ -209,6 +304,7 @@ class Review
         Environment.SetEnvironmentVariable("USERPROFILE", dir, EnvironmentVariableTarget.Process);
         if (!Path.GetFullPath(SaveIo.SaveDir).StartsWith(dir + Path.DirectorySeparatorChar))
             throw new Exception("Проверка изоляции сейвов не прошла");
+        CheckLifecycle(dir);
         var options = new ServerOptions { LocalHost = true, DataDir = dir, TcpPort = 0, UdpPort = 0 };
         var server = new GameServer(options);
         server.Start();
@@ -272,27 +368,87 @@ class Review
             a.OnMessage -= OnDeath;
             GameAccess.Player = new GameObject();
             CheckAvatar();
+            CheckNewEvents(tcp,udp,a,b,world);
+            CheckNetworkMatrix(a);
             Call(mod, "GameLoad");
             CheckItems(a, b, Field<ItemSync>(mod, "_items"), world);
             CheckLateJoin(tcp, udp, a, b, world);
             var chat = Field<MscMp.Client.Ui.ChatOverlay>(mod, "_chat");
+            int submissions = 0, received = 0;
+            string chatText = null;
+            chat.OnSend += text => { submissions++; chatText = text; };
+            void ReceiveChat(MsgType type, PacketReader packet)
+            {
+                if (type == MsgType.Chat && packet.ReadInt32() == b.PlayerId && packet.ReadString() == "Привет")
+                    received++;
+            }
+            a.OnMessage += ReceiveChat;
             void Press(KeyCode key)
             {
+                Time.frameCount++;
                 Input.Pressed = key;
                 try { Call(mod, "Tick"); }
                 finally { Input.Pressed = null; }
             }
+            void DrawKey(KeyCode key, char character = '\0')
+            {
+                Event.current = new Event { type = EventType.KeyDown, keyCode = key, character = character };
+                chat.Draw();
+            }
+            void TypeText(string text)
+            {
+                if (chat.Typing) chat.CloseInput();
+                Press(KeyCode.T);
+                Time.frameCount++;
+                GUI.Typed = text;
+                Event.current = new Event();
+                chat.Draw();
+            }
             Press(KeyCode.Return);
-            Check(!chat.Typing, "Enter оставляет чат закрытым для входа в режим вождения");
+            DrawKey(KeyCode.Return);
+            Check(!chat.Typing && Event.current.type == EventType.KeyDown, "Enter оставляет чат закрытым для входа в режим вождения");
             Press(KeyCode.KeypadEnter);
             Check(!chat.Typing, "Num Enter не открывает чат");
-            Press(KeyCode.T);
+            TypeText(" Привет ");
             Check(chat.Typing, "T открывает чат");
             Press(KeyCode.Return);
-            Check(!chat.Typing && chat.Submissions == 1, "Enter отправляет сообщение в открытом чате");
-            Press(KeyCode.T);
+            DrawKey(KeyCode.Return);
+            Check(!chat.Typing && submissions == 1 && chatText == "Привет", "Enter в Update и OnGUI отправляет сообщение один раз");
+            Await(() => received == 1, a, b);
+            Check(received == 1, "Второй клиент получил сообщение из открытого поля");
+            foreach (var key in new[] { KeyCode.Return, KeyCode.KeypadEnter })
+            {
+                TypeText("Тест");
+                int prev = submissions;
+                DrawKey(key);
+                Check(!chat.Typing && chatText == "Тест" && submissions == prev + 1 &&
+                    Event.current.type == EventType.Used && GUI.Focus != "mscmp_chat",
+                    "IMGUI обрабатывает " + key + " до поля и снимает фокус");
+            }
+            foreach (char ch in new[] { '\r', '\n' })
+            {
+                TypeText("Символ");
+                int prev = submissions;
+                DrawKey(KeyCode.None, ch);
+                Check(!chat.Typing && submissions == prev + 1, "Перенос строки без KeyCode " + (int)ch);
+            }
+            TypeText("   ");
+            int oldCount = submissions;
+            DrawKey(KeyCode.Return);
+            Check(!chat.Typing && submissions == oldCount, "Пустой Enter закрывает поле без отправки");
+            TypeText("Отменить");
+            DrawKey(KeyCode.Escape);
+            Check(!chat.Typing && submissions == oldCount, "Esc в OnGUI закрывает чат без отправки");
+            TypeText("Отменить");
             Press(KeyCode.Escape);
-            Check(!chat.Typing && chat.Submissions == 1, "Esc закрывает чат без отправки");
+            Check(!chat.Typing && submissions == oldCount, "Esc в Update закрывает чат без отправки");
+            TypeText("Резерв");
+            Input.inputString = "\r";
+            Press(KeyCode.None);
+            Input.inputString = "";
+            Check(!chat.Typing && submissions == oldCount + 1, "Перенос строки из Input.inputString закрывает чат");
+            if (chat.Typing) chat.CloseInput();
+            a.OnMessage -= ReceiveChat;
             Press(KeyCode.F4);
             Press(KeyCode.T);
             Check(!chat.Typing, "Ввод в меню подключения не открывает чат");
@@ -324,18 +480,53 @@ class Review
 
             var npc = Field<NpcSync>(mod, "_npcs");
             var police = new GameObject("Police");
-            GameObject.scene.Add("Police", police);
+            GameObject.scene.Add("TRAFFIC/Police/Checkpoints/Cops/POLICECAR1", police);
             npc.Update(0.1f);
             bool batch = false;
             b.OnMessage += (t, r) => { if (t == MsgType.NpcBatch) batch = true; };
             var teimo = new GameObject("Teimo");
             teimo.transform.position = new Vector3(15, 0, 0);
-            GameObject.scene.Add("Teimo", teimo);
+            GameObject.scene.Add("STORE/TeimoInShop", teimo);
+            var audio = new GameObject("Teimo");
+            GameObject.scene.Add("Teimo", audio);
             new NpcSync(a).Update(0.1f);
             Await(() => batch, a, b);
             npc.Update(0.1f);
             Check(police.transform.position.x == 0, "Если у гостя нет Teimo, Police остаётся в X=0. Получено X=" + police.transform.position.x);
 
+            npc.Update(2.1f);
+            Check(teimo.transform.position.x == 15 && audio.transform.position.x == 0 &&
+                Field<Transform[]>(npc, "_npcs")[13] == teimo.transform &&
+                Field<Transform[]>(npc, "_npcs")[0] == null,
+                "Продавец привязан к магазину, одноимённый источник звука исключён");
+            const string eastName = "TRAIN/SpawnEast/TRAIN", westName = "TRAIN/SpawnWest/TRAIN";
+            var east = new GameObject("TRAIN");
+            var west = new GameObject("TRAIN");
+            east.transform.position = new Vector3(15, 0, 0);
+            west.transform.position = new Vector3(27, 0, 0);
+            GameObject.scene[eastName] = east;
+            npc.Update(2.1f);
+            GameObject.scene.Remove(eastName);
+            east.SetActive(false);
+            GameObject.scene[westName] = west;
+            var trainPacket = new PacketWriter();
+            trainPacket.WriteByte(1).WriteByte(12).WriteSingle(42).WriteSingle(0).WriteSingle(0)
+                .WriteSingle(0).WriteSingle(0).WriteSingle(0).WriteSingle(1).WriteSingle(0);
+            var trainBytes = trainPacket.ToRawArray();
+            using (var tr = new PacketReader(trainBytes, 0, trainBytes.Length)) npc.HandleBatch(tr);
+            npc.Update(2.1f);
+            Check(east.transform.position.x == 15 && west.transform.position.x == 42,
+                "После смены направления координаты получает только активный поезд");
+            var currentTime = Time.time;
+            Time.time += 3;
+            west.transform.position = new Vector3(52, 0, 0);
+            npc.Update(.1f);
+            Check(west.transform.position.x == 52, "Старые пакеты не удерживают поезд после потери связи");
+            Time.time = currentTime;
+            GameObject.scene.Remove(westName);
+            GameObject.scene.Remove("STORE/TeimoInShop");
+            GameObject.scene.Remove("TRAFFIC/Police/Checkpoints/Cops/POLICECAR1");
+            GameObject.scene.Remove("Teimo");
             int formerDriver = a.PlayerId;
             a.Disconnect();
             Await(() => world.PlayerCount == 1 && b.IsClockAuthority && vehicles.Driver(Boat) == -1, b);
@@ -455,7 +646,25 @@ class Review
                 .WriteSingle(4).WriteSingle(5).WriteSingle(6));
             Await(() => world.GetPlayer(bad.PlayerId)?.Vitals.Hunger == 37, bad, b);
             server.Stop();
+            var restored = new GameServer(options);
+            Check(Field<System.Collections.Generic.Dictionary<string,byte[]>>(restored,"_maintenance").ContainsKey("0:Fluid/Motor/Oilpan/Oil") &&
+                Field<System.Collections.Generic.Dictionary<int,byte[]>>(restored,"_body").ContainsKey(2) &&
+                Field<System.Collections.Generic.Dictionary<string,byte[]>>(restored,"_ignition").Count == 0 &&
+                !Field<TowLink>(restored,"_tow").Attached, "После перезапуска сохранены масло и кузов, трос и зажигание сброшены");
+            Check(Field<System.Collections.Generic.Dictionary<string,byte[]>>(restored,"_doors").ContainsKey("yard/front"),
+                "После перезапуска восстановлено последнее положение двери");
+            Check(Field<System.Collections.Generic.Dictionary<string,ProductState>>(restored,"_products").Count == 1,
+                "Снимок мира сохраняет неиспользованные покупки");
             Check(world.PlayerCount == 0, "При остановке сервера завершены обе сессии");
+            Check(Field<System.Collections.Generic.Dictionary<string,int>>(restored,"_stock")["Milk"]==2,
+                "При перезапуске сохранена полка магазина");
+            var snapshotFile=Path.Combine(dir,"world","network.v1");
+            var bytes=File.ReadAllBytes(snapshotFile);
+            bytes[bytes.Length-1]^=1;
+            File.WriteAllBytes(snapshotFile,bytes);
+            var damaged=new GameServer(options);
+            Check(Field<System.Collections.Generic.Dictionary<string,byte[]>>(damaged,"_doors").Count==0 &&
+                new SaveManager(dir,"world").LoadAll().Count>0, "Повреждённый сетевой снимок не портит базовый мир");
             var restarted = new WorldState(options);
             var restoredPlayer = restarted.AddPlayer("Test", null, out _);
             Check(restoredPlayer != null && restoredPlayer.Vitals.Hunger == 37,

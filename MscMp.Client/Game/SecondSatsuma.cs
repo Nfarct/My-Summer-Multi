@@ -27,6 +27,7 @@ namespace MscMp.Client.Game
             {
                 clone.name = "SATSUMA_MP2";
                 IsolateSetup(clone);
+                ResetSteering(clone);
                 IsolateMeshSaves(clone);
 
                 // При загрузке сцены оригинал временно прикреплён к миру.
@@ -61,6 +62,32 @@ namespace MscMp.Client.Game
         {
             foreach (var save in clone.GetComponentsInChildren<ES2Auto>(true))
                 save.saveMesh = false;
+        }
+
+        // The steering FSM starts over on a clone. Its initial Installed
+        // state removes wheel physics, then Not installed rebuilds the hinge.
+        // Inheriting a live hinge makes this sequence remove a body in use.
+        // Only reset the exact wheel/body pairs copied from this chassis.
+        private static void ResetSteering(GameObject clone)
+        {
+            var steering = clone.transform.Find("CarSimulation/Car/Steering");
+            var chassis = clone.GetComponent<Rigidbody>();
+            if (steering == null || chassis == null) return;
+            foreach (var fsm in steering.GetComponents<PlayMakerFSM>())
+            {
+                if (fsm.FsmName != "SteeringFL" && fsm.FsmName != "SteeringFR") continue;
+                if (fsm.Fsm.GetState("Installed") == null || fsm.Fsm.GetState("Not installed") == null) continue;
+                var wheel = clone.transform.Find(fsm.FsmName == "SteeringFL" ?
+                    "FL/AckerFL/wheelFL" : "FR/AckerFR/wheelFR");
+                if (wheel == null) continue;
+                var body = wheel.GetComponent<Rigidbody>();
+                var hinge = wheel.GetComponent<HingeJoint>();
+                if (body == null || hinge == null || hinge.connectedBody != chassis ||
+                    wheel.GetComponents<Joint>().Length != 1) continue;
+                body.isKinematic = true;
+                Object.Destroy(hinge);
+                Object.Destroy(body);
+            }
         }
 
         private static void IsolateSetup(GameObject clone)

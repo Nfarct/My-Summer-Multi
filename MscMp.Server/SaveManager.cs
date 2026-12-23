@@ -81,7 +81,23 @@ namespace MscMp.Server
         }
 
         /// <summary>Атомарно заменить сейв мира.</summary>
-        public bool StoreAll(List<SaveFile> files)
+        public byte[] ReadNetworkState()
+        {
+            lock (_gate)
+            {
+                string path = Path.Combine(_dir, "network.v1");
+                if (!File.Exists(path) || new FileInfo(path).Length > 8 * 1024 * 1024) return null;
+                byte[] blob = File.ReadAllBytes(path);
+                if (blob.Length < 32 || !SHA256.HashData(blob.AsSpan(32)).AsSpan().SequenceEqual(blob.AsSpan(0,32)))
+                {
+                    Log.Warn("Пропущен поврежденный сетевой снимок");
+                    return null;
+                }
+                return blob[32..];
+            }
+        }
+
+        public bool StoreAll(List<SaveFile> files, byte[] network = null)
         {
             var names = new HashSet<string>();
             foreach (var f in files)
@@ -98,6 +114,13 @@ namespace MscMp.Server
                     {
                         string safeName = Path.GetFileName(f.Name); // защита от path traversal
                         File.WriteAllBytes(Path.Combine(tmp, safeName), f.Data);
+                    }
+                    if (network != null)
+                    {
+                        using var snapshot = File.Create(Path.Combine(tmp, "network.v1"));
+                        snapshot.Write(SHA256.HashData(network));
+                        snapshot.Write(network);
+                        snapshot.Flush(true);
                     }
                     string previous = _dir + ".previous";
                     if (Directory.Exists(_dir))

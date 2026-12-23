@@ -14,9 +14,17 @@ namespace MscMp.Client.Game
             public GameObject Object;
             public int Holder = -1;
             public bool ClaimPending, Denied;
+            public bool Fitted;
             public Rigidbody Frozen;
             public PartMount Mount;
             public float DropTime = -1f;
+            public int LastSeq = -1;
+            public ushort Sequence;
+            public Vector3 From, Target;
+            public Quaternion StartRotation, EndRotation;
+            public float Elapsed, Duration, Arrived;
+            public Rigidbody MovingBody;
+            public float AwaitingDrop;
         }
 
         private readonly MpConnection _conn;
@@ -24,6 +32,33 @@ namespace MscMp.Client.Game
         // Подтверждение может прийти ещё в меню, когда предметов нет.
         private readonly Dictionary<string, int> _holders = new Dictionary<string, int>();
         private float _sendTimer, _settleTime;
+        private readonly List<ItemEntry> _moving = new List<ItemEntry>();
+        public int Count { get { return _items.Count; } }
+
+        internal void SetFitted(string key, bool fitted)
+        {
+            ItemEntry e;
+            if (!_items.TryGetValue(key, out e) || e.Fitted == fitted) return;
+            e.Fitted = fitted;
+            if (!fitted) return;
+            _moving.Remove(e);
+            Thaw(e);
+        }
+
+        public void Forget(string key)
+        {
+            ItemEntry e;
+            if (_items.TryGetValue(key, out e))
+            {
+                if (e.Holder == _conn.PlayerId || e.ClaimPending)
+                    _conn.SendTcp(MsgType.ItemRelease, w => w.WriteString(key));
+                Thaw(e);
+                _moving.Remove(e);
+                _items.Remove(key);
+            }
+            _holders.Remove(key);
+            _deferred.Remove(key);
+        }
 
         // A reliable update can arrive with Welcome, before the save and the scene.
         // Keep only the last state per key. A live update always takes precedence.
@@ -40,11 +75,16 @@ namespace MscMp.Client.Game
         private static void Thaw(ItemEntry item)
         {
             if (item.Frozen != null) item.Frozen.isKinematic = false;
+            item.AwaitingDrop = 0;
             item.Frozen = null;
+            item.MovingBody = null;
+            item.LastSeq = -1;
+            item.Duration = 0;
         }
 
         public void Reset()
         {
+            _moving.Clear();
             _holders.Clear();
             _deferred.Clear();
             _sendTimer = _settleTime = 0;
@@ -67,6 +107,7 @@ namespace MscMp.Client.Game
                 if (_conn.IsConnected && (e.Holder == _conn.PlayerId || e.ClaimPending))
                     Release(e);
             }
+            _moving.Clear();
             _items.Clear();
             _sendTimer = 0;
         }
@@ -103,6 +144,57 @@ namespace MscMp.Client.Game
             }
         }
 
+        private static IEnumerable<Transform> Children(Transform parent)
+        {
+            for(int i=0;i<parent.childCount;i++) yield return parent.GetChild(i);
+        }
+
+        // CARPARTS shrinks and reorders as the save loads. Keep legacy network
+        // IDs from the stock scene catalog for uniquely named persistent parts.
+        // Null slots are consumables, duplicates or unknown parts: do not guess.
+        private static readonly Dictionary<string, int> StockIds = StockCatalog();
+
+        private static Dictionary<string, int> StockCatalog()
+        {
+            var names = new string[] {
+                null, "bumper front", "bumper rear", "door left", "door right", // 0
+                "fender left", "fender right", "hood", "bootlid", "grille", // 5
+                "seat driver", "seat passenger", "seat rear", "exhaust pipe", "exhaust muffler", // 10
+                "fuel tank", "back panel", "subwoofer panel", "dashboard meters", "clock gauge", // 15
+                "stock steering wheel", "radio", null, null, null, // 20
+                null, "headlight left", "headlight right", null, null, // 25
+                "fur dices", null, null, "fuel tank pipe", "brake lining", // 30
+                "radiator hose1", "radiator hose3", null, null, "steering rack", // 35
+                null, "sub frame", "clutch lining", "steering column", "wishbone fl", // 40
+                "wishbone fr", "clutch master cylinder", "brake master cylinder", null, null, // 45
+                "strut fl", "strut fr", "trail arm rl", "trail arm rr", "gear linkage", // 50
+                "fuel strainer", "steering rod fl", "steering rod fr", "gear stick", "radiator", // 55
+                "handbrake", "spindle fr", "spindle fl", null, null, // 60
+                "rear light left", "rear light right", "mudflap rr", "mudflap rl", "mudflap fr", // 65
+                "mudflap fl", null, null, null, "dashboard", // 70
+                null, "alternator", "block", "camshaft gear", "camshaft", // 75
+                "carburator", "clutch cover plate", "clutch disc", "clutch pressure plate", "crankshaft pulley", // 80
+                "crankshaft", "cylinder head", "distributor", "drive gear", "electrics", // 85
+                "engine plate", "flywheel", "fuel pump", "inspection cover", "gearbox", // 90
+                "head gasket", "main bearing1", "main bearing2", "main bearing3", "headers", // 95
+                "oilpan", "piston1", "piston2", "piston3", "piston4", // 100
+                "rocker cover", "rocker shaft", "starter", "timing chain", "timing cover", // 105
+                "water pump pulley", "water pump", "radiator hose2", "airfilter", "dash cover suomi", // 110
+                "wheel cover suomi", "seat cover suomi", null, null, "gt steering wheel", // 115
+                "rocker cover gt", // 120
+            };
+            var ids = new Dictionary<string, int>();
+            for (int i = 0; i < names.Length; i++)
+                if (names[i] != null) ids.Add(names[i] + "(Clone)", i);
+            return ids;
+        }
+
+        internal static int PartIndex(string name, int fallback)
+        {
+            int id;
+            return StockIds.TryGetValue(name, out id) ? id : fallback;
+        }
+
         public void RegisterScene()
         {
             // The cars are released from their spawn anchors during scene setup.
@@ -115,7 +207,22 @@ namespace MscMp.Client.Game
             if (PartsDoubler.Originals.Count == 0)
             {
                 var parts = GameObject.Find("CARPARTS");
-                if (parts != null) RegisterChildren(parts.transform, "parts/", true);
+                if (parts != null)
+                {
+                    int partIndex=0;
+                    foreach (var group in Children(parts.transform))
+                        foreach (var part in Children(group))
+                            Register(part.gameObject, part.gameObject.name + "#" + PartIndex(part.gameObject.name, partIndex++));
+                }
+            }
+            // Mounted components no longer live under CARPARTS. The database
+            // keeps the original object references, even on a partially built car.
+            foreach (var part in PartMount.DatabaseParts())
+            {
+                int id = PartIndex(part.name, -1);
+                if (id < 0) continue;
+                string key = part.name + "#" + id;
+                if (!_items.ContainsKey(key)) Register(part, key);
             }
             MscMpClient.LogLine("Предметов для синхронизации: " + _items.Count);
             var objects = new List<GameObject>();
@@ -144,7 +251,11 @@ namespace MscMp.Client.Game
             _holders[key] = remotePlayerId;
             _deferred.Remove(key);
             ItemEntry e;
-            if (_items.TryGetValue(key, out e)) e.Holder = remotePlayerId;
+            if (_items.TryGetValue(key, out e) && e.Holder != remotePlayerId)
+            {
+                Thaw(e);
+                e.Holder = remotePlayerId;
+            }
         }
 
         public void HandleRemoteRelease(string key)
@@ -182,9 +293,27 @@ namespace MscMp.Client.Game
             ItemEntry e;
             // A replay of an installed part has no active holder. Ownership was
             // checked by the server before it recorded the original transform.
-            if (!_items.TryGetValue(key, out e) || e.Mount == null || e.Holder == _conn.PlayerId) return;
+            if (!_items.TryGetValue(key, out e) || e.Holder == _conn.PlayerId) return;
+            long start = reader.Position;
+            bool dropped = e.Holder < 0 && reader.Remaining >= 3 && reader.ReadByte() == 1 && reader.ReadByte() == 0;
+            reader.Position = start;
             Thaw(e);
-            e.Mount.Apply(reader);
+            if (e.Mount != null) e.Mount.Apply(reader);
+            if (!dropped) return;
+            // Native REMOVE can finish on a later PlayMaker step. Wait for
+            // the part to be free rather than moving its parent vehicle.
+            e.AwaitingDrop = 2f;
+            e.Target = pos;
+            e.EndRotation = rot;
+            ApplyDrop(e);
+        }
+
+        private void ApplyDrop(ItemEntry e)
+        {
+            if (e.Object == null || e.Holder >= 0) { e.AwaitingDrop = 0; return; }
+            if (e.Fitted || e.Mount != null && (e.Mount.Installed || e.Mount.Pending)) return;
+            e.AwaitingDrop = 0;
+            HandleRemoteTransform(e.Key, e.Target, e.EndRotation);
         }
 
         private void ReplayDeferred()
@@ -199,13 +328,15 @@ namespace MscMp.Client.Game
             _deferred.Clear();
         }
 
-        public void HandleRemoteTransform(string key, Vector3 pos, Quaternion rot, int owner = -1)
+        public void HandleRemoteTransform(string key, Vector3 pos, Quaternion rot, int owner = -1, int sequence = -1)
         {
             int holder;
             if (owner >= 0 && (!_holders.TryGetValue(key, out holder) || holder != owner)) return;
             ItemEntry e;
             if (!_items.TryGetValue(key, out e) || e.Object == null || e.Holder == _conn.PlayerId) return;
-            if (e.Mount != null && e.Mount.Installed) return;
+            // The final hand pose can arrive while PlayMaker is waiting for
+            // the next physics step to complete the joint.
+            if (e.Fitted || e.Mount != null && (e.Mount.Installed || e.Mount.Pending)) return;
             var rb = e.Object.GetComponent<Rigidbody>();
             if (rb != null)
             {
@@ -217,6 +348,24 @@ namespace MscMp.Client.Game
                     rb.isKinematic = true;
                     e.Frozen = rb;
                 }
+                if (owner >= 0 && sequence >= 0)
+                {
+                    if (e.LastSeq >= 0 && Time.time - e.Arrived < 1f && (short)(sequence - e.LastSeq) <= 0) return;
+                    bool smooth = e.LastSeq >= 0 && Time.time - e.Arrived < .35f &&
+                        Vector3.Distance(rb.position, pos) < 4f;
+                    e.LastSeq = sequence;
+                    e.Duration = Mathf.Max(.035f, Mathf.Min(.105f, Time.time - e.Arrived));
+                    e.Arrived = Time.time;
+                    if (smooth)
+                    {
+                        e.MovingBody = rb;
+                        e.From = rb.position; e.StartRotation = rb.rotation;
+                        e.Target = pos; e.EndRotation = rot; e.Elapsed = 0;
+                        if (!_moving.Contains(e)) _moving.Add(e);
+                        return;
+                    }
+                }
+                _moving.Remove(e);
                 rb.position = pos;
                 rb.rotation = rot;
             }
@@ -242,7 +391,7 @@ namespace MscMp.Client.Game
         {
             _conn.SendTcp(MsgType.ItemRelease, w =>
             {
-                if (e.Mount != null && e.Mount.Installed) w.WriteString(e.Key);
+                if (e.Fitted || e.Mount != null && e.Mount.Installed) w.WriteString(e.Key);
                 else WritePose(w, e);
             });
             e.Holder = -1;
@@ -252,6 +401,17 @@ namespace MscMp.Client.Game
         public void Update(float dt)
         {
             if (!_conn.IsConnected) return;
+            for (int i = _moving.Count - 1; i >= 0; --i)
+            {
+                var e = _moving[i];
+                if (e.MovingBody == null || e.Duration <= 0f || e.Holder < 0)
+                { _moving.RemoveAt(i); continue; }
+                e.Elapsed += dt;
+                float t = Mathf.Clamp01(e.Elapsed / e.Duration);
+                e.MovingBody.position = e.From - (e.From - e.Target) * t;
+                e.MovingBody.rotation = Quaternion.Slerp(e.StartRotation, e.EndRotation, t);
+                if (t >= 1f) _moving.RemoveAt(i);
+            }
             _settleTime -= dt;
             if (_settleTime <= 0f) ReplayDeferred();
             _sendTimer -= dt;
@@ -264,8 +424,16 @@ namespace MscMp.Client.Game
             {
                 var obj = e.Object;
                 if (obj != null && e.Mount != null) e.Mount.Poll();
+                if (e.AwaitingDrop > 0)
+                {
+                    e.AwaitingDrop -= 1f / 15f;
+                    ApplyDrop(e);
+                }
                 bool changed = obj != null && e.Mount != null && e.Mount.Dirty;
-                bool held = obj != null && player != null &&
+                // Picking up the block also parents installed pistons etc.
+                // under the hand. Only the free root needs a movement claim.
+                bool attached = e.Fitted || e.Mount != null && (e.Mount.Installed || e.Mount.Pending);
+                bool held = !attached && obj != null && player != null &&
                     (obj == hand || obj.transform.IsChildOf(player.transform) ||
                      (hand != null && hand.transform.IsChildOf(obj.transform)));
                 if (!held) e.Denied = false;
@@ -281,7 +449,7 @@ namespace MscMp.Client.Game
 
                 if (changed)
                     _conn.SendTcp(MsgType.ItemTransform, w => { WritePose(w, e); e.Mount.Write(w); });
-                if (e.Mount != null && e.Mount.Installed) { Release(e); continue; }
+                if (e.Fitted || e.Mount != null && e.Mount.Installed) { Release(e); continue; }
                 if (held) e.DropTime = -1f;
                 else
                 {
@@ -296,7 +464,7 @@ namespace MscMp.Client.Game
                         continue;
                     }
                 }
-                _conn.SendUdp(MsgType.UdpItemState, w => WritePose(w, e));
+                _conn.SendUdp(MsgType.UdpItemState, w => { WritePose(w, e); w.WriteUInt16(++e.Sequence); });
             }
         }
     }

@@ -11,7 +11,7 @@ namespace MscMp.Client.Game
     ///   PlayerMoney, PlayerFatigue, PlayerStress, PlayerHunger, PlayerThirst,
     ///   PlayerUrine, PlayerDirtiness).
     /// - Часы — объект SUN/MAP, FSM "Clock" на дочернем объекте SUN:
-    ///   float Hours (0..24) + float Minutes (0..1 — ДОЛЯ часа).
+    ///   float Hours (0..24) + float Minutes (0..59).
     /// </summary>
     public static class GameAccess
     {
@@ -65,7 +65,7 @@ namespace MscMp.Client.Game
         // ---------- часы ----------
         private static PlayMakerFSM _clockFsm;   // SUN/.../SUN, FSM "Clock"
         private static FsmFloat _clockHours;     // 0..24
-        private static FsmFloat _clockMinutes;   // 0..1 (доля часа!)
+        private static FsmFloat _clockMinutes;   // 0..59
 
         public static bool ClockFound { get; private set; }
 
@@ -74,18 +74,79 @@ namespace MscMp.Client.Game
         {
             minutes = 0f;
             if (_clockFsm == null) return false;
-            minutes = _clockHours.Value * 60f + _clockMinutes.Value * 60f;
+            minutes = (_clockHours.Value * 60f + _clockMinutes.Value) % 1440f;
             return true;
         }
 
         public static bool SetClock(float minutes)
         {
             if (_clockFsm == null) return false;
-            float h = Mathf.Floor(minutes / 60f) % 24f;
-            float m = (minutes - Mathf.Floor(minutes / 60f) * 60f) / 60f;
-            _clockHours.Value = h;
-            _clockMinutes.Value = m;
+            if (!(minutes >= 0f && minutes < 1440f)) return false;
+            int hour = (int)(minutes / 60f);
+            float minute = minutes - hour * 60f;
+            int block = hour / 2 * 2;
+            float elapsed = minutes - block * 60f;
+            foreach (var f in _clockFsm.gameObject.GetComponents<PlayMakerFSM>())
+            {
+                if (f.FsmName != "Color") continue;
+                string state = block.ToString("00") + "-" + ((block + 2) % 24).ToString("00");
+                if (f.ActiveStateName != state) SceneState.Enter(f, state);
+                f.Fsm.Variables.FindFsmFloat("Minutes").Value = elapsed;
+                var night = f.Fsm.Variables.FindFsmBool("Night");
+                if (night != null) night.Value = hour >= 22 || hour < 6;
+                AlignTimer(f, "EaseColor", elapsed);
+            }
+            string target = (hour == 0 ? 24 : hour).ToString();
+            if (_clockFsm.ActiveStateName != target) SceneState.Enter(_clockFsm, target);
+            _clockHours.Value = hour == 0 ? 24 : hour;
+            _clockMinutes.Value = minute;
+            AlignTimer(_clockFsm, "Wait", minute);
+            var pivot = _clockFsm.transform.parent;
+            if (pivot != null)
+                foreach (var f in pivot.GetComponents<PlayMakerFSM>())
+                    if (f.FsmName == "Rotation")
+                        f.Fsm.Variables.FindFsmFloat("Rotation").Value = (minutes + 600f) % 1440f * .25f;
             return true;
+        }
+
+        // Wait and EaseColor have their own time origin, independent of Minutes.
+        private static void AlignTimer(PlayMakerFSM f, string action, float minutes)
+        {
+            var rate = f.Fsm.Variables.FindFsmFloat("MinutesAdd");
+            if (rate == null || rate.Value <= 0f) return;
+            foreach (var a in f.Fsm.ActiveState.Actions)
+            {
+                if (a == null || a.GetType().Name != action) continue;
+                for (var type = a.GetType(); type != null; type = type.BaseType)
+                {
+                    var field = type.GetField("startTime", System.Reflection.BindingFlags.Instance |
+                        System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Public);
+                    if (field == null || field.FieldType != typeof(float)) continue;
+                    var timer = type.GetField(action == "Wait" ? "timer" : "runningTime",
+                        System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic |
+                        System.Reflection.BindingFlags.Public);
+                    float now = (float)field.GetValue(a);
+                    if (timer != null && timer.FieldType == typeof(float))
+                    {
+                        float elapsed = (float)timer.GetValue(a);
+                        if (Math.Abs(now - Time.realtimeSinceStartup) > .05f && Math.Abs(now - Time.time) > .05f)
+                            now += elapsed;
+                        timer.SetValue(a, minutes / rate.Value);
+                    }
+                    field.SetValue(a, now - minutes / rate.Value);
+                    break;
+                }
+            }
+        }
+
+        public static int Day
+        {
+            get { var d = PlayMakerGlobals.Instance.Variables.FindFsmInt("GlobalDay"); return d == null ? 0 : d.Value; }
+            set
+            {
+                var d = PlayMakerGlobals.Instance.Variables.FindFsmInt("GlobalDay");
+                if (d != null && value >= 1 && value <= 7 && d.Value != value) d.Value = value;
+            }
         }
 
         // ---------- инициализация ----------

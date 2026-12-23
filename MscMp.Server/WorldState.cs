@@ -202,20 +202,7 @@ namespace MscMp.Server
                 p.Session = null;
                 _players.Remove(p); // запись больше не нужна: профиль хранится по имени
 
-                foreach (var kv in _vehicleOwners.Where(kv => kv.Value == id).ToList())
-                {
-                    _vehicleOwners[kv.Key] = -1;
-                    _passengers.Remove(kv.Key);
-                    released.Vehicles.Add(kv.Key);
-                }
-                foreach (var kv in _passengers.Where(kv => kv.Value == id).ToList())
-                    _passengers.Remove(kv.Key);
-                foreach (var kv in _itemHolders.Where(kv => kv.Value == id).ToList())
-                {
-                    _itemHolders.Remove(kv.Key);
-                    released.Items.Add(kv.Key);
-                }
-
+                ReleaseObjects(id, released);
                 if (ClockAuthorityId == id) ClockAuthorityId = _players.FirstOrDefault(q => q.IsConnected)?.Id ?? -1;
                 if (NpcAuthorityId == id) NpcAuthorityId = _players.FirstOrDefault(q => q.IsConnected)?.Id ?? -1;
             }
@@ -311,7 +298,37 @@ namespace MscMp.Server
         }
 
         public void SetSleeping(ServerPlayer p, bool sleeping) { lock (_gate) p.Sleeping = sleeping; }
-        public void SetDead(ServerPlayer p, bool dead) { lock (_gate) p.Dead = dead; }
+        // The player keeps their session and profile when dying, but must
+        // relinquish the same seats and objects as on disconnect.
+        private void ReleaseObjects(int id, ReleasedObjects released)
+        {
+            foreach (var kv in _vehicleOwners.Where(kv => kv.Value == id).ToList())
+            {
+                _vehicleOwners[kv.Key] = -1;
+                _passengers.Remove(kv.Key);
+                released.Vehicles.Add(kv.Key);
+            }
+            foreach (var kv in _passengers.Where(kv => kv.Value == id).ToList())
+                _passengers.Remove(kv.Key);
+            foreach (var kv in _itemHolders.Where(kv => kv.Value == id).ToList())
+            {
+                _itemHolders.Remove(kv.Key);
+                released.Items.Add(kv.Key);
+            }
+        }
+
+        public ReleasedObjects SetDead(ServerPlayer player, bool dead)
+        {
+            lock (_gate)
+            {
+                if (player.Dead == dead || !_players.Contains(player)) return null;
+                player.Dead = dead;
+                player.Sleeping = false;
+                var released = new ReleasedObjects();
+                if (dead) ReleaseObjects(player.Id, released);
+                return released;
+            }
+        }
 
         /// <summary>Если все онлайн-игроки спят — будим всех и возвращаем true (атомарно).</summary>
         public bool TryWakeIfAllSleeping(float morningMinutes)

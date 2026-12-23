@@ -20,8 +20,12 @@ namespace MscMp.Client.Game
 
         private readonly HashSet<int> _owned = new HashSet<int>();
 
+        // An ExitVehicle replay can arrive in the main menu. Apply the parked
+        // transform once when the game is ready, then leave physics to Unity.
+        private readonly VehicleNetState?[] _parking = new VehicleNetState?[(int)VehicleId.Count];
         private float _sendTimer;
         private ushort _seq;
+        private readonly VehicleControls _controls = new VehicleControls();
 
         public int LocalVehicleId { get; private set; } = -1;   // в чём сидим мы
         public int LocalSeatVehicleId { get; private set; } = -1; // пассажир
@@ -35,6 +39,7 @@ namespace MscMp.Client.Game
 
         public void Reset()
         {
+            Array.Clear(_parking, 0, _parking.Length);
             _remote.Clear();
             _owned.Clear();
             LocalVehicleId = -1;
@@ -59,6 +64,8 @@ namespace MscMp.Client.Game
         /// <summary>Сервер сообщил, кто владеет техникой.</summary>
         public void HandleOwnership(int vehicleId, int ownerId)
         {
+            if (vehicleId < 0 || vehicleId >= _parking.Length) return;
+            if (ownerId >= 0) _parking[vehicleId] = null;
             if (ownerId >= 0 && ownerId == _conn.PlayerId)
             {
                 if (_owned.Add(vehicleId))
@@ -104,11 +111,41 @@ namespace MscMp.Client.Game
         {
             if (LocalVehicleId == vehicleId) LocalVehicleId = -1;
             if (LocalSeatVehicleId == vehicleId) LocalSeatVehicleId = -1;
-            _conn.SendTcp(MsgType.ExitVehicle, w => w.WriteInt32(vehicleId));
+            // The last UDP sample may be lost, or still in the interpolation
+            // buffer when the TCP ownership release arrives.
+            var body = _owned.Contains(vehicleId) ? VehicleRegistry.GetRigidbody(vehicleId) : null;
+            _conn.SendTcp(MsgType.ExitVehicle, w =>
+            {
+                w.WriteInt32(vehicleId);
+                if (body != null && body.velocity.magnitude < .5f && body.angularVelocity.magnitude < .5f)
+                    Capture(vehicleId, body).WriteTo(w);
+            });
+        }
+
+        internal void Park(VehicleNetState state)
+        {
+            if (state.Vehicle < _parking.Length && Driver(state.Vehicle) < 0)
+                _parking[state.Vehicle] = state;
+        }
+
+        private void ApplyParking()
+        {
+            for (int id = 0; id < _parking.Length; ++id)
+            {
+                if (!_parking[id].HasValue) continue;
+                var body = VehicleRegistry.GetRigidbody(id);
+                if (body == null) continue;
+                var state = _parking[id].Value;
+                _parking[id] = null;
+                if (Driver(id) >= 0 || LocalVehicleId == id) continue;
+                VehiclePlacement.Move(body, ToUnity(state.Position), ToUnity(state.Rotation));
+                _controls.Apply(state);
+            }
         }
 
         public void Update(float dt)
         {
+            ApplyParking();
             // 1. Владелец — шлём состояние
             _sendTimer -= dt;
             if (_sendTimer <= 0f)
@@ -126,16 +163,30 @@ namespace MscMp.Client.Game
             }
         }
 
+        internal void SendTowed(int id)
+        {
+            var body = VehicleRegistry.GetRigidbody(id);
+            if (body != null && Driver(id) < 0 && LocalVehicleId != id)
+                _conn.SendUdp(MsgType.UdpTowed, Capture(id, body).WriteTo);
+        }
+
+        internal void ApplyTowed(RemoteVehicleState state)
+        {
+            if (Driver(state.VehicleId) < 0 && LocalVehicleId != state.VehicleId)
+                ApplyInterpolated(state.VehicleId, state);
+        }
+
         private void SendVehicleState(int vehicleId)
         {
             var rb = VehicleRegistry.GetRigidbody(vehicleId);
             var go = VehicleRegistry.Get(vehicleId);
             if (rb == null || go == null) return;
 
-            var flags = VehicleFlags.None;
-            if (IsEngineOn(go)) flags |= VehicleFlags.EngineOn;
-            if (vehicleId == (int)VehicleId.Boat && IsBoatAnchored(go)) flags |= VehicleFlags.Anchored;
+            _conn.SendUdp(MsgType.UdpVehicleState, Capture(vehicleId, rb).WriteTo);
+        }
 
+        private VehicleNetState Capture(int vehicleId, Rigidbody rb)
+        {
             var state = new VehicleNetState
             {
                 Vehicle = (byte)vehicleId,
@@ -143,11 +194,12 @@ namespace MscMp.Client.Game
                 Rotation = ToNet(rb.rotation),
                 Velocity = ToNet(rb.velocity),
                 AngularVelocity = ToNet(rb.angularVelocity),
-                Flags = flags,
+                Flags = VehicleFlags.None,
                 Fuel = -1f,
                 Sequence = _seq++,
             };
-            _conn.SendUdp(MsgType.UdpVehicleState, w => w.WriteRaw(state.SerializePayload()));
+            _controls.Capture(ref state);
+            return state;
         }
 
         private void ApplyInterpolated(int vehicleId, RemoteVehicleState st)
@@ -163,8 +215,16 @@ namespace MscMp.Client.Game
 
             // Пассажир следует за локальным сиденьем, поэтому и ему нужен трансформ водителя.
 
-            rb.MovePosition(ToUnity(s.Position));
-            rb.MoveRotation(ToUnity(s.Rotation));
+            st.Controls.Apply(s);
+            var position = ToUnity(s.Position);
+            var rotation = ToUnity(s.Rotation);
+            if (Vector3.Distance(position, rb.position) > 8f)
+                VehiclePlacement.Move(rb, position, rotation);
+            else
+            {
+                rb.MovePosition(position);
+                rb.MoveRotation(rotation);
+            }
             rb.velocity = ToUnity(s.Velocity);
             rb.angularVelocity = ToUnity(s.AngularVelocity);
 
@@ -173,21 +233,6 @@ namespace MscMp.Client.Game
                 rb.velocity = Vector3.zero;
                 rb.angularVelocity = Vector3.zero;
             }
-        }
-
-        // ---------- эвристики состояния (аудит: docs/AUDIT.md) ----------
-
-        private static bool IsEngineOn(GameObject vehicle)
-        {
-            // MSC: на технике FSM с состоянием/переменной мотора; проверяем common-кандидатов
-            var fsm = vehicle.GetComponent<PlayMakerFSM>();
-            return false; // TODO(аудит): определить FSM состояния мотора, доделать флаг EngineOn
-        }
-
-        private static bool IsBoatAnchored(GameObject boat)
-        {
-            // TODO(аудит): у лодки есть состояние якоря — найти FSM/объект Anchor
-            return false;
         }
 
         private static NetVector3 ToNet(Vector3 v) { return new NetVector3(v.x, v.y, v.z); }
@@ -200,6 +245,7 @@ namespace MscMp.Client.Game
     internal sealed class RemoteVehicleState
     {
         public int VehicleId;
+        internal readonly VehicleControls Controls = new VehicleControls();
         public int OwnerId = -1;
 
         private struct Snap
@@ -209,7 +255,7 @@ namespace MscMp.Client.Game
             public NetQuaternion Rotation;
             public NetVector3 Velocity;
             public NetVector3 Angular;
-            public VehicleFlags Flags;
+            public VehicleNetState State;
         }
 
         private const int Capacity = 32;
@@ -235,6 +281,7 @@ namespace MscMp.Client.Game
         public void Push(VehicleNetState s)
         {
             // UDP может переставить пакеты: старые (по 16-битному seq с переполнением) отбрасываем.
+            if (IsStale(UnityEngine.Time.time, .5f)) Clear();
             if (_haveSeq && (short)(s.Sequence - _lastSeq) <= 0) return;
             _haveSeq = true;
             _lastSeq = s.Sequence;
@@ -246,7 +293,7 @@ namespace MscMp.Client.Game
                 Rotation = s.Rotation,
                 Velocity = s.Velocity,
                 Angular = s.AngularVelocity,
-                Flags = s.Flags,
+                State = s,
             };
             _head = (_head + 1) % Capacity;
             if (_count < Capacity) _count++;
@@ -275,7 +322,16 @@ namespace MscMp.Client.Game
                     break;
                 }
             }
-            if (a.Time == b.Time) b = _snaps[newest];
+            if (target >= _snaps[newest].Time)
+            {
+                b = _snaps[newest];
+                float ahead = (b.State.Flags & VehicleFlags.Anchored) != 0 ? 0f : Mathf.Min(.12f,target - b.Time);
+                var latest = b.State;
+                latest.Position = new NetVector3(b.Position.X + ahead*b.Velocity.X,
+                    b.Position.Y + ahead*b.Velocity.Y, b.Position.Z + ahead*b.Velocity.Z);
+                return latest;
+            }
+            if (target <= _snaps[oldest].Time) return _snaps[oldest].State;
 
             float t = Mathf.Clamp01((target - a.Time) / Mathf.Max(0.0001f, b.Time - a.Time));
             return new VehicleNetState
@@ -285,7 +341,9 @@ namespace MscMp.Client.Game
                 Rotation = Slerp(a.Rotation, b.Rotation, t),
                 Velocity = Lerp(a.Velocity, b.Velocity, t),
                 AngularVelocity = Lerp(a.Angular, b.Angular, t),
-                Flags = b.Flags,
+                Flags = b.State.Flags, Fuel = b.State.Fuel, HasDrive = b.State.HasDrive, Gear = b.State.Gear,
+                Rpm = a.State.Rpm + (b.State.Rpm - a.State.Rpm)*t,
+                Steering = a.State.Steering + (b.State.Steering - a.State.Steering)*t,
             };
         }
 

@@ -12,13 +12,27 @@ namespace MscMp.Client.Game
         private static readonly string[] Tools = { "Spanner", "Screwdriver", "Ratchet", "SparkplugWrench", "Ruler/Pivot/mesh" };
         private static readonly Transform[] Models = new Transform[Tools.Length];
         private static float _usingUntil;
+        // The first-person mesh already exists in every client. Only the id travels.
+        private static readonly string[] Props =
+        {
+            "Drink/Hand/BeerBottle","Drink/Hand/HandMilk/Milk","Drink/Hand/HandJuice/JuiceCan",
+            "Drink/Hand/Coffee","Drink/Hand/MilkGlass","Drink/Hand/ShotGlass",
+            "Drink/Hand/SpiritBottle","Drink/Hand/BoozeBottle","Drink/Hand/CoffeeGranny",
+            "Hello","Fist","MiddleFinger","Hand Push","Lift","SleepEyes","SaunaThrow"
+        };
+        private static readonly Transform[] ActiveProps=new Transform[Props.Length];
+        private static FsmFloat _hunger;
+        private static float _lastHunger,_eatUntil;
 
         internal static void Bind()
         {
             _joint = null;
             _picked = _item = _inHand = null;
             _empty = null;
-            _usingUntil = -1;
+            _usingUntil = _eatUntil = -1;
+            System.Array.Clear(ActiveProps,0,ActiveProps.Length);
+            _hunger=PlayMakerGlobals.Instance.Variables.FindFsmFloat("PlayerHunger");
+            _lastHunger=_hunger==null?0:_hunger.Value;
             System.Array.Clear(Models, 0, Models.Length);
             var player = GameAccess.Player;
             if (player == null) return;
@@ -27,6 +41,7 @@ namespace MscMp.Client.Game
             for (int i = 0; i < Models.Length; i++)
                 Models[i] = camera.Find("2Spanner/Pivot/" + Tools[i]);
 
+            for(int i=0;i<Props.Length;i++) ActiveProps[i]=camera.Find("FPSCamera/"+Props[i]);
             var hand = camera.Find("1Hand_Assemble/Hand");
             if (hand == null) return;
             _joint = hand.GetComponent<FixedJoint>();
@@ -55,6 +70,11 @@ namespace MscMp.Client.Game
 
         internal static void Poll()
         {
+            if (_hunger!=null)
+            {
+                if (_lastHunger-_hunger.Value>1f) _eatUntil=Time.time+1.15f;
+                _lastHunger=_hunger.Value;
+            }
             if (Input.GetAxis("Mouse ScrollWheel") != 0f || Input.GetMouseButtonDown(0))
                 _usingUntil = Time.time + 0.28f;
         }
@@ -65,13 +85,16 @@ namespace MscMp.Client.Game
             for (int i = 0; i < Models.Length; i++)
                 if (Models[i] != null && Models[i].gameObject.activeInHierarchy)
                     return (byte)((i + 1) | (Time.time < _usingUntil ? 128 : 0));
-            return 0;
+            for(int i=0;i<ActiveProps.Length;i++)
+                if (ActiveProps[i]!=null && ActiveProps[i].gameObject.activeInHierarchy) return (byte)(10+i);
+            return (byte)(Time.time<_eatUntil ? 26 : 0);
         }
 
         internal static GameObject ShowTool(Transform hand, int id)
         {
-            if (hand == null || id < 1 || id > Models.Length) return null;
-            var source = Models[id - 1];
+            bool drink=id>=10 && id<=18;
+            if (hand == null || !drink && (id < 1 || id > Models.Length)) return null;
+            var source = drink?ActiveProps[id-10]:Models[id - 1];
             if (source == null) return null;
             var filter = source.GetComponent<MeshFilter>();
             var renderer = source.GetComponent<MeshRenderer>();
@@ -80,7 +103,7 @@ namespace MscMp.Client.Game
             // Только графика, без копирования камеры, FSM, звуков и коллайдеров.
             var grip = new GameObject("HeldTool");
             grip.transform.SetParent(hand, false);
-            var mesh = new GameObject(Tools[id - 1]);
+            var mesh = new GameObject(drink ? source.name : Tools[id - 1]);
             mesh.transform.SetParent(grip.transform, false);
             mesh.AddComponent<MeshFilter>().sharedMesh = filter.sharedMesh;
             mesh.AddComponent<MeshRenderer>().sharedMaterials = renderer.sharedMaterials;

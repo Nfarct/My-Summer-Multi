@@ -1,0 +1,540 @@
+interaction CABIN/Cabin/Door/Pivot/Handle
+interaction CABIN/Cabin/woodstove/HatchPivot/woodstove_hatch/Handle
+interaction CABIN/Shed/Doors/DoorLeft/Mesh
+interaction CABIN/Shed/Doors/DoorRight/Mesh
+interaction COMBINE(350-400psi)/PIVOT/Door/Pivot/door/coll
+interaction COTTAGE/LOD/Doors/DoorFront1/Pivot/Handle
+interaction COTTAGE/LOD/Doors/DoorFront2/Pivot/Handle
+interaction COTTAGE/LOD/Doors/DoorSauna/Pivot/Handle
+interaction COTTAGE/Sauna/Stove/StoveDoor/Handle
+interaction DANCEHALL/Doors/DoorLeft/dancehut_doorleft
+interaction DANCEHALL/Doors/DoorRight/dancehut_doorright
+interaction FERNDALE(1630kg)/Bootlid/Bootlid
+interaction FERNDALE(1630kg)/DriverDoors/door(leftx)/door/Handle
+interaction FERNDALE(1630kg)/DriverDoors/door(right)/door 1/Handle
+interaction FERNDALE(1630kg)/LOD/FuelFiller 1/Pivot/body_fuel_hatch/Trigger
+interaction FLATBED/Bed/HatchPivot/flatbed_hatch
+interaction GIFU(750/450psi)/DriverDoors/doorl
+interaction GIFU(750/450psi)/DriverDoors/doorr
+interaction GIFU(750/450psi)/ShitTank/Lever/Pivot/OpenSpill
+interaction HAYOSIKO(1500kg, 250)/DriverDoors/doorl/Handle
+interaction HAYOSIKO(1500kg, 250)/DriverDoors/doorr/Handle
+interaction HAYOSIKO(1500kg, 250)/LOD/FuelFiller/Pivot/body_fuel_hatch/Trigger
+interaction HAYOSIKO(1500kg, 250)/RearDoor/doorear
+interaction HAYOSIKO(1500kg, 250)/SideDoor/door/Collider
+interaction INSPECTION/LOD/Door/Handle
+interaction ITEMS/fish trap(itemx)/HatchPivot/Trigger
+interaction ITEMS/flashlight(itemx)
+interaction ITEMS/spanner set(itemx)/Pivot/top
+interaction JAIL/MESh/LIGHT/switch_jailcell
+interaction JOBS/HouseDrunkNew/LOD1/LIGHT/switch_drunkhouse
+interaction KEKMET(350-400psi)/DriverDoors/doorl
+interaction KEKMET(350-400psi)/DriverDoors/doorr
+interaction NPC_CARS/Amikset/KYLAJANI/DriverDoors/doorr/Pivot/Handle
+interaction NPC_CARS/KUSKI/DriverDoors/door(leftx)/door 1/Handle
+interaction NPC_CARS/KUSKI/DriverDoors/door(right)/door 2/Handle
+interaction PERAJARVI/TerraceHouse/Apartments/LOD2/DoorsApartment1/DoorFront/Pivot/Handle
+interaction PERAJARVI/TerraceHouse/Apartments/LOD2/DoorsApartment1/DoorRear/Pivot/Handle
+interaction PERAJARVI/TerraceHouse/Apartments/LOD2/LOD/DoorWhite/Pivot/Handle
+interaction PERAJARVI/TerraceHouse/Apartments/LOD2/LOD/KITCHEN/KitchenWaterTap/Trigger
+interaction RCO_RUSCKO12(270)/DriverDoors/doorl/door/Handle
+interaction RCO_RUSCKO12(270)/DriverDoors/doorr/door/Handle
+interaction RCO_RUSCKO12(270)/RearDoor/doorear/door/Handle
+interaction REPAIRSHOP/LOD/Door/Handle
+interaction REPAIRSHOP/LOD/ToolCart/Drawer
+interaction SATSUMA(557kg, 248)/MiscParts/fuel tank pipe(xxxxx)/FuelFiller/Pivot/body_fuel_hatch/Trigger
+interaction SATSUMA_MP2/MiscParts/fuel tank pipe(xxxxx)/FuelFiller/Pivot/body_fuel_hatch/Trigger
+interaction STORE/LOD/DoorBar/Pivot/Handle
+interaction STORE/LOD/DoorStore/Pivot/Handle
+interaction STORE/LOD/ShopFunctions/Switches/switch_door
+interaction STORE/LOD/ShopFunctions/Switches/switch_pumps
+interaction TRAFFIC/VehiclesDirtRoad/Rally/FITTAN/DriverDoors/doorr/Pivot/Handle
+interaction WATERFACILITY/LOD/Door/Door 1/Handle
+interaction YARD/Building/BATHROOM/DoorBathroom/Pivot/Handle
+interaction YARD/Building/BATHROOM/Shower/Switch
+interaction YARD/Building/BATHROOM/Shower/Valve
+interaction YARD/Building/BEDROOM1/DoorBedroom1/Pivot/Handle
+interaction YARD/Building/BEDROOM2/DoorBedroom2/Pivot/Handle
+interaction YARD/Building/Dynamics/FuseTable/Fusetable/MainSwitch
+interaction YARD/Building/Dynamics/LightSwitches/switch_bathroom
+interaction YARD/Building/Dynamics/LightSwitches/switch_bedroomBoy
+interaction YARD/Building/Dynamics/LightSwitches/switch_bedroomParents
+interaction YARD/Building/Dynamics/LightSwitches/switch_entry
+interaction YARD/Building/Dynamics/LightSwitches/switch_garage
+interaction YARD/Building/Dynamics/LightSwitches/switch_hallway
+interaction YARD/Building/Dynamics/LightSwitches/switch_kitchen
+interaction YARD/Building/Dynamics/LightSwitches/switch_wc
+interaction YARD/Building/Garage/GarageDoors/DoorLeft/Coll
+interaction YARD/Building/Garage/GarageDoors/DoorRight/Coll
+interaction YARD/Building/KITCHEN/DoorPantry/Pivot/Handle
+interaction YARD/Building/KITCHEN/Fridge/Pivot/Handle
+interaction YARD/Building/KITCHEN/KitchenWaterTap/Trigger
+interaction YARD/Building/LIVINGROOM/DoorFront/Pivot/Handle
+interaction YARD/Building/LIVINGROOM/DoorWC/Pivot/Handle
+interaction YARD/Building/MIDDLEROOM/DoorMiddleroom/Pivot/Handle
+interaction YARD/Building/MIDDLEROOM/DoorRear/Pivot/Handle
+interaction YARD/Building/SAUNA/DoorSauna/Pivot/Handle
+interaction bootlid(Clone)/Handles
+interaction bootlid(Clone)_MP2/Handles
+interaction dashboard(Clone)/glovbox
+interaction dashboard(Clone)_MP2/glovbox
+interaction door left(Clone)
+interaction door left(Clone)_MP2
+interaction door right(Clone)
+interaction door right(Clone)_MP2
+interaction hood(Clone)
+interaction hood(Clone)_MP2
+interaction ratchet set(Clone)/Hinge/Pivot/top
+interaction seat driver(Clone)/seattop
+interaction seat driver(Clone)_MP2/seattop
+interaction seat passenger(Clone)/seattop
+interaction seat passenger(Clone)_MP2/seattop
+item WoodSheet#121
+item WoodSheet_MP2#121
+item airfilter(Clone)#113
+item airfilter(Clone)_MP2#113
+item alternator(Clone)#76
+item alternator(Clone)_MP2#76
+item back panel(Clone)#16
+item back panel(Clone)_MP2#16
+item battery(Clone)#0
+item battery(Clone)_MP2#0
+item block(Clone)#77
+item block(Clone)_MP2#77
+item bootlid(Clone)#8
+item bootlid(Clone)_MP2#8
+item brake lining(Clone)#34
+item brake lining(Clone)_MP2#34
+item brake master cylinder(Clone)#47
+item brake master cylinder(Clone)_MP2#47
+item bumper front(Clone)#1
+item bumper front(Clone)_MP2#1
+item bumper rear(Clone)#2
+item bumper rear(Clone)_MP2#2
+item camshaft gear(Clone)#78
+item camshaft gear(Clone)_MP2#78
+item camshaft(Clone)#79
+item camshaft(Clone)_MP2#79
+item carburator(Clone)#80
+item carburator(Clone)_MP2#80
+item clock gauge(Clone)#19
+item clock gauge(Clone)_MP2#19
+item clutch cover plate(Clone)#81
+item clutch cover plate(Clone)_MP2#81
+item clutch disc(Clone)#82
+item clutch disc(Clone)_MP2#82
+item clutch lining(Clone)#42
+item clutch lining(Clone)_MP2#42
+item clutch master cylinder(Clone)#46
+item clutch master cylinder(Clone)_MP2#46
+item clutch pressure plate(Clone)#83
+item clutch pressure plate(Clone)_MP2#83
+item coil spring(Clone)#63
+item coil spring(Clone)#64
+item coil spring(Clone)_MP2#63
+item coil spring(Clone)_MP2#64
+item crankshaft pulley(Clone)#84
+item crankshaft pulley(Clone)_MP2#84
+item crankshaft(Clone)#85
+item crankshaft(Clone)_MP2#85
+item cylinder head(Clone)#86
+item cylinder head(Clone)_MP2#86
+item dash cover suomi(Clone)#114
+item dash cover suomi(Clone)_MP2#114
+item dashboard meters(Clone)#18
+item dashboard meters(Clone)_MP2#18
+item dashboard(Clone)#74
+item dashboard(Clone)_MP2#74
+item disc brake(Clone)#31
+item disc brake(Clone)#32
+item disc brake(Clone)_MP2#31
+item disc brake(Clone)_MP2#32
+item distributor(Clone)#87
+item distributor(Clone)_MP2#87
+item door left(Clone)#3
+item door left(Clone)_MP2#3
+item door right(Clone)#4
+item door right(Clone)_MP2#4
+item drive gear(Clone)#88
+item drive gear(Clone)_MP2#88
+item drum brake(Clone)#37
+item drum brake(Clone)#38
+item drum brake(Clone)_MP2#37
+item drum brake(Clone)_MP2#38
+item electrics(Clone)#89
+item electrics(Clone)_MP2#89
+item engine plate(Clone)#90
+item engine plate(Clone)_MP2#90
+item exhaust muffler(Clone)#14
+item exhaust muffler(Clone)_MP2#14
+item exhaust pipe(Clone)#13
+item exhaust pipe(Clone)_MP2#13
+item fender left(Clone)#5
+item fender left(Clone)_MP2#5
+item fender right(Clone)#6
+item fender right(Clone)_MP2#6
+item flywheel(Clone)#91
+item flywheel(Clone)_MP2#91
+item fuel pump(Clone)#92
+item fuel pump(Clone)_MP2#92
+item fuel strainer(Clone)#55
+item fuel strainer(Clone)_MP2#55
+item fuel tank pipe(Clone)#33
+item fuel tank pipe(Clone)_MP2#33
+item fuel tank(Clone)#15
+item fuel tank(Clone)_MP2#15
+item fur dices(Clone)#30
+item fur dices(Clone)_MP2#30
+item gear linkage(Clone)#54
+item gear linkage(Clone)_MP2#54
+item gear stick(Clone)#58
+item gear stick(Clone)_MP2#58
+item gearbox(Clone)#94
+item gearbox(Clone)_MP2#94
+item grille(Clone)#9
+item grille(Clone)_MP2#9
+item gt steering wheel(Clone)#119
+item gt steering wheel(Clone)_MP2#119
+item halfshaft(Clone)#28
+item halfshaft(Clone)#29
+item halfshaft(Clone)_MP2#28
+item halfshaft(Clone)_MP2#29
+item handbrake(Clone)#60
+item handbrake(Clone)_MP2#60
+item head gasket(Clone)#95
+item head gasket(Clone)_MP2#95
+item headers(Clone)#99
+item headers(Clone)_MP2#99
+item headlight left(Clone)#26
+item headlight left(Clone)_MP2#26
+item headlight right(Clone)#27
+item headlight right(Clone)_MP2#27
+item hood(Clone)#7
+item hood(Clone)_MP2#7
+item hubcap(Clone)#22
+item hubcap(Clone)#23
+item hubcap(Clone)#24
+item hubcap(Clone)#25
+item hubcap(Clone)_MP2#22
+item hubcap(Clone)_MP2#23
+item hubcap(Clone)_MP2#24
+item hubcap(Clone)_MP2#25
+item inspection cover(Clone)#93
+item inspection cover(Clone)_MP2#93
+item items/ax(itemx)#0
+item items/ax(itemx)#1
+item items/basketball(Clone)#0
+item items/beer case(itemx)#0
+item items/bucket lid(itemx)#0
+item items/bucket(itemx)#0
+item items/camera(itemx)#0
+item items/car jack(itemx)#0
+item items/coffee cup(itemx)#0
+item items/coffee pan(itemx)#0
+item items/diesel(itemx)#0
+item items/digging bar(itemx)#0
+item items/dipper(itemx)#0
+item items/dipper(itemx)#1
+item items/diskette(itemx)#0
+item items/diskette(itemx)#1
+item items/diskette(itemx)#2
+item items/fish trap(itemx)#0
+item items/flashlight(itemx)#0
+item items/floor jack(itemx)#0
+item items/garbage barrel(itemx)#0
+item items/gasoline(itemx)#0
+item items/grill(itemx)#0
+item items/helmet(itemx)#0
+item items/lantern(itemx)#0
+item items/macaron box(itemx)#0
+item items/milk(itemx)#0
+item items/motor hoist(itemx)#0
+item items/notepad(itemx)#0
+item items/pizza(itemx)#0
+item items/radio(itemx)#0
+item items/sausages(itemx)#0
+item items/sledgehammer(itemx)#0
+item items/sofa(itemx)#0
+item items/spanner set(itemx)#0
+item items/tv remote control(itemx)#0
+item items/water bucket(itemx)#0
+item items/water bucket(itemx)#1
+item items/wiring mess(itemx)#0
+item items/wood carrier(itemx)#0
+item items/wood carrier(itemx)#1
+item long coil spring(Clone)#117
+item long coil spring(Clone)#118
+item long coil spring(Clone)_MP2#117
+item long coil spring(Clone)_MP2#118
+item main bearing1(Clone)#96
+item main bearing1(Clone)_MP2#96
+item main bearing2(Clone)#97
+item main bearing2(Clone)_MP2#97
+item main bearing3(Clone)#98
+item main bearing3(Clone)_MP2#98
+item mudflap fl(Clone)#70
+item mudflap fl(Clone)_MP2#70
+item mudflap fr(Clone)#69
+item mudflap fr(Clone)_MP2#69
+item mudflap rl(Clone)#68
+item mudflap rl(Clone)_MP2#68
+item mudflap rr(Clone)#67
+item mudflap rr(Clone)_MP2#67
+item oil filter(Clone)#75
+item oil filter(Clone)_MP2#75
+item oilpan(Clone)#100
+item oilpan(Clone)_MP2#100
+item piston1(Clone)#101
+item piston1(Clone)_MP2#101
+item piston2(Clone)#102
+item piston2(Clone)_MP2#102
+item piston3(Clone)#103
+item piston3(Clone)_MP2#103
+item piston4(Clone)#104
+item piston4(Clone)_MP2#104
+item radiator hose1(Clone)#35
+item radiator hose1(Clone)_MP2#35
+item radiator hose2(Clone)#112
+item radiator hose2(Clone)_MP2#112
+item radiator hose3(Clone)#36
+item radiator hose3(Clone)_MP2#36
+item radiator(Clone)#59
+item radiator(Clone)_MP2#59
+item radio(Clone)#21
+item radio(Clone)_MP2#21
+item rear light left(Clone)#65
+item rear light left(Clone)_MP2#65
+item rear light right(Clone)#66
+item rear light right(Clone)_MP2#66
+item rocker cover gt(Clone)#120
+item rocker cover gt(Clone)_MP2#120
+item rocker cover(Clone)#105
+item rocker cover(Clone)_MP2#105
+item rocker shaft(Clone)#106
+item rocker shaft(Clone)_MP2#106
+item seat cover suomi(Clone)#116
+item seat cover suomi(Clone)_MP2#116
+item seat driver(Clone)#10
+item seat driver(Clone)_MP2#10
+item seat passenger(Clone)#11
+item seat passenger(Clone)_MP2#11
+item seat rear(Clone)#12
+item seat rear(Clone)_MP2#12
+item shock absorber(Clone)#48
+item shock absorber(Clone)#49
+item shock absorber(Clone)_MP2#48
+item shock absorber(Clone)_MP2#49
+item spindle fl(Clone)#62
+item spindle fl(Clone)_MP2#62
+item spindle fr(Clone)#61
+item spindle fr(Clone)_MP2#61
+item starter(Clone)#107
+item starter(Clone)_MP2#107
+item steering column(Clone)#43
+item steering column(Clone)_MP2#43
+item steering rack(Clone)#39
+item steering rack(Clone)_MP2#39
+item steering rod fl(Clone)#56
+item steering rod fl(Clone)_MP2#56
+item steering rod fr(Clone)#57
+item steering rod fr(Clone)_MP2#57
+item stock steering wheel(Clone)#20
+item stock steering wheel(Clone)_MP2#20
+item strut fl(Clone)#50
+item strut fl(Clone)_MP2#50
+item strut fr(Clone)#51
+item strut fr(Clone)_MP2#51
+item sub frame(Clone)#41
+item sub frame(Clone)_MP2#41
+item subwoofer panel(Clone)#17
+item subwoofer panel(Clone)_MP2#17
+item timing chain(Clone)#108
+item timing chain(Clone)_MP2#108
+item timing cover(Clone)#109
+item timing cover(Clone)_MP2#109
+item trail arm rl(Clone)#52
+item trail arm rl(Clone)_MP2#52
+item trail arm rr(Clone)#53
+item trail arm rr(Clone)_MP2#53
+item water pump pulley(Clone)#110
+item water pump pulley(Clone)_MP2#110
+item water pump(Clone)#111
+item water pump(Clone)_MP2#111
+item wheel cover suomi(Clone)#115
+item wheel cover suomi(Clone)_MP2#115
+item wheel_regula#122
+item wheel_regula#123
+item wheel_regula#124
+item wheel_regula#125
+item wheel_regula#40
+item wheel_regula#71
+item wheel_regula#72
+item wheel_regula#73
+item wheel_regula_MP2#122
+item wheel_regula_MP2#123
+item wheel_regula_MP2#124
+item wheel_regula_MP2#125
+item wheel_regula_MP2#40
+item wheel_regula_MP2#71
+item wheel_regula_MP2#72
+item wheel_regula_MP2#73
+item wishbone fl(Clone)#44
+item wishbone fl(Clone)_MP2#44
+item wishbone fr(Clone)#45
+item wishbone fr(Clone)_MP2#45
+mount airfilter(Clone)#113
+mount airfilter(Clone)_MP2#113
+mount alternator(Clone)#76
+mount alternator(Clone)_MP2#76
+mount back panel(Clone)#16
+mount back panel(Clone)_MP2#16
+mount bootlid(Clone)#8
+mount bootlid(Clone)_MP2#8
+mount bumper front(Clone)#1
+mount bumper front(Clone)_MP2#1
+mount bumper rear(Clone)#2
+mount bumper rear(Clone)_MP2#2
+mount camshaft gear(Clone)#78
+mount camshaft gear(Clone)_MP2#78
+mount camshaft(Clone)#79
+mount camshaft(Clone)_MP2#79
+mount clutch cover plate(Clone)#81
+mount clutch cover plate(Clone)_MP2#81
+mount clutch disc(Clone)#82
+mount clutch disc(Clone)_MP2#82
+mount clutch pressure plate(Clone)#83
+mount clutch pressure plate(Clone)_MP2#83
+mount crankshaft pulley(Clone)#84
+mount crankshaft pulley(Clone)_MP2#84
+mount crankshaft(Clone)#85
+mount crankshaft(Clone)_MP2#85
+mount cylinder head(Clone)#86
+mount cylinder head(Clone)_MP2#86
+mount dashboard meters(Clone)#18
+mount dashboard meters(Clone)_MP2#18
+mount dashboard(Clone)#74
+mount dashboard(Clone)_MP2#74
+mount distributor(Clone)#87
+mount distributor(Clone)_MP2#87
+mount door left(Clone)#3
+mount door left(Clone)_MP2#3
+mount door right(Clone)#4
+mount door right(Clone)_MP2#4
+mount drive gear(Clone)#88
+mount drive gear(Clone)_MP2#88
+mount electrics(Clone)#89
+mount electrics(Clone)_MP2#89
+mount engine plate(Clone)#90
+mount engine plate(Clone)_MP2#90
+mount exhaust muffler(Clone)#14
+mount exhaust muffler(Clone)_MP2#14
+mount exhaust pipe(Clone)#13
+mount exhaust pipe(Clone)_MP2#13
+mount fender left(Clone)#5
+mount fender left(Clone)_MP2#5
+mount fender right(Clone)#6
+mount fender right(Clone)_MP2#6
+mount flywheel(Clone)#91
+mount flywheel(Clone)_MP2#91
+mount fuel pump(Clone)#92
+mount fuel pump(Clone)_MP2#92
+mount fuel tank(Clone)#15
+mount fuel tank(Clone)_MP2#15
+mount gearbox(Clone)#94
+mount gearbox(Clone)_MP2#94
+mount head gasket(Clone)#95
+mount head gasket(Clone)_MP2#95
+mount headlight left(Clone)#26
+mount headlight left(Clone)_MP2#26
+mount headlight right(Clone)#27
+mount headlight right(Clone)_MP2#27
+mount hood(Clone)#7
+mount hood(Clone)_MP2#7
+mount inspection cover(Clone)#93
+mount inspection cover(Clone)_MP2#93
+mount main bearing1(Clone)#96
+mount main bearing1(Clone)_MP2#96
+mount main bearing2(Clone)#97
+mount main bearing2(Clone)_MP2#97
+mount main bearing3(Clone)#98
+mount main bearing3(Clone)_MP2#98
+mount oilpan(Clone)#100
+mount oilpan(Clone)_MP2#100
+mount piston1(Clone)#101
+mount piston1(Clone)_MP2#101
+mount piston2(Clone)#102
+mount piston2(Clone)_MP2#102
+mount piston3(Clone)#103
+mount piston3(Clone)_MP2#103
+mount piston4(Clone)#104
+mount piston4(Clone)_MP2#104
+mount radiator hose2(Clone)#112
+mount radiator hose2(Clone)_MP2#112
+mount rocker cover gt(Clone)#120
+mount rocker cover gt(Clone)_MP2#120
+mount rocker cover(Clone)#105
+mount rocker cover(Clone)_MP2#105
+mount rocker shaft(Clone)#106
+mount rocker shaft(Clone)_MP2#106
+mount seat driver(Clone)#10
+mount seat driver(Clone)_MP2#10
+mount seat passenger(Clone)#11
+mount seat passenger(Clone)_MP2#11
+mount seat rear(Clone)#12
+mount seat rear(Clone)_MP2#12
+mount starter(Clone)#107
+mount starter(Clone)_MP2#107
+mount subwoofer panel(Clone)#17
+mount subwoofer panel(Clone)_MP2#17
+mount timing chain(Clone)#108
+mount timing chain(Clone)_MP2#108
+mount timing cover(Clone)#109
+mount timing cover(Clone)_MP2#109
+mount water pump pulley(Clone)#110
+mount water pump pulley(Clone)_MP2#110
+mount water pump(Clone)#111
+mount water pump(Clone)_MP2#111
+product Alternatorbelt
+product Battery
+product Beer
+product BrakeFluid
+product Can01
+product Can02
+product Can03
+product Can04
+product Can05
+product Can06
+product Can07
+product Can08
+product Can09
+product Can10
+product Can11
+product Can12
+product CanMatte01
+product Charcoal
+product Chips
+product Cigarettes
+product Coffee
+product Coolant
+product FireExtinguisher
+product Fuse
+product FusePackage
+product Juice
+product Lightbulb
+product LightbulbBox
+product MacaronBox
+product Milk
+product MosquitoSpray
+product MotorOil
+product N2OBottle
+product Oilfilter
+product Pizza
+product R20Battery
+product R20BatteryBox
+product Sausages
+product ShoppingBag
+product Sparkplug
+product SparkplugBox
+product Sugar
+product TwoStroke
+product Yeast

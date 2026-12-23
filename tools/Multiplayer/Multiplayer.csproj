@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <ImplicitUsings>enable</ImplicitUsings>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../../MscMp.Server/MscMp.Server.csproj" />
+    <Compile Include="../../MscMp.Client/Net/MpConnection.cs" />
+  </ItemGroup>
+</Project>

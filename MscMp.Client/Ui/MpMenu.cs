@@ -20,12 +20,39 @@ namespace MscMp.Client.Ui
         public bool StartHost;
         public bool StopHost;
         public bool PortholeMode;
+        public bool SharedCar;
         public string GuestTcp = "17877";
         public string GuestUdp = "17878";
         internal readonly Net.LocalServer Local = new Net.LocalServer();
         public string Status;
 
         public bool Visible = true;
+        public int Model, Outfit, Tint, Pants, Shoes;
+        public bool Changed;
+        private bool _custom;
+        private DressingRoom _preview;
+        internal void Preview(bool game,int playerId)
+        {
+            if (!game || !Visible || !_custom)
+            {
+                if (_preview!=null) { _preview.Close(); _preview=null; }
+                return;
+            }
+            if (_preview==null) _preview=new GameObject("MscMpPreview").AddComponent<DressingRoom>();
+            _preview.Draw((byte)Model,(byte)(Outfit | Pants<<2),(byte)(Tint | Shoes<<3),playerId);
+        }
+        private static readonly string[] Models = Game.RemotePlayerManager.Models;
+        private static readonly string[] Styles = { "Оригинал", "Футболка", "Куртка", "Куртка с кепкой" };
+        private static readonly string[] Colors = { "Базовый", "Синий", "Красный", "Зелёный", "Охра", "Серый", "Чёрный" };
+
+        private void Select(string title, string[] options, ref int index)
+        {
+            GUILayout.BeginHorizontal();
+            if (GUILayout.Button("<",GUILayout.Width(34))) { index=(index+options.Length-1)%options.Length; Changed=true; }
+            GUILayout.Label(title + "   " + options[index]);
+            if (GUILayout.Button(">",GUILayout.Width(34))) { index=(index+1)%options.Length; Changed=true; }
+            GUILayout.EndHorizontal();
+        }
 
         public void DrawWindow(int id)
         {
@@ -60,7 +87,12 @@ namespace MscMp.Client.Ui
                     GUI.enabled = !Local.Stopping;
                     if (GUILayout.Button("Остановить домашний сервер")) StopHost = true;
                 }
-                else if (GUILayout.Button("Запустить сервер на моём ПК")) StartHost = true;
+                else
+                {
+                    bool shared = GUILayout.Toggle(SharedCar, "Одна общая Satsuma (отдельный мир)");
+                    if (shared != SharedCar) { SharedCar = shared; Changed = true; }
+                    if (GUILayout.Button("Запустить сервер на моём ПК")) StartHost = true;
+                }
                 GUILayout.Label(Local.Status ?? "");
                 if (Local.Active && !Local.Stopping) GUILayout.TextField(Local.Lobby ?? "");
                 GUI.enabled = !Local.Starting && !Local.Stopping;
@@ -95,6 +127,15 @@ namespace MscMp.Client.Ui
                 if (GUILayout.Button(Connecting ? "Подключение…" : "Подключиться")) ConnectOnNextFrame = true;
             }
             GUI.enabled = true;
+            if (GUILayout.Button(_custom ? "Свернуть настройки персонажа" : "Персонаж")) _custom = !_custom;
+            if (_custom)
+            {
+                Select("Модель",Models,ref Model);
+                Select("Одежда",Styles,ref Outfit);
+                Select("Верх",Colors,ref Tint);
+                Select("Брюки",Colors,ref Pants);
+                Select("Обувь",Colors,ref Shoes);
+            }
             GUILayout.Label(Status ?? "");
 
             if (GUILayout.Button("Скрыть"))

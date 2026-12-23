@@ -23,8 +23,27 @@ namespace MscMp.Client.Net
 
         private void Post(Action action)
         {
-            lock (_events) _events.Enqueue(action);
+            lock (_events)
+            {
+                if (_events.Count >= 512) { _events.Dequeue(); Dropped++; }
+                _events.Enqueue(action);
+            }
         }
+
+        public int Pending { get { lock (_events) return _events.Count; } }
+        public int Dropped { get; private set; }
+        private DateTime _lastUdp;
+        public bool UdpHealthy
+        {
+            get { return IsConnected && (DateTime.UtcNow - _lastUdp).TotalSeconds < 6; }
+        }
+        public int PingMs { get; private set; }
+        public int JitterMs { get; private set; }
+        public WeatherState Weather { get; private set; }
+        public int ServerDay { get; private set; }
+        private long _tx, _rx;
+        public long Sent { get { return Interlocked.Read(ref _tx); } }
+        public long Received { get { return Interlocked.Read(ref _rx); } }
 
         public void Pump()
         {
@@ -76,7 +95,13 @@ namespace MscMp.Client.Net
         public byte FeatureFlags { get; private set; }
         public float WelcomeWallet { get; private set; }
 
-        public event ServerMessageHandler OnMessage;
+        private ServerMessageHandler _handlers;
+        private Delegate[] _subscribers;
+        public event ServerMessageHandler OnMessage
+        {
+            add { _handlers += value; _subscribers = _handlers.GetInvocationList(); }
+            remove { _handlers -= value; _subscribers = _handlers == null ? null : _handlers.GetInvocationList(); }
+        }
         public event Action<string> OnDisconnected;
         /// <summary>Логгер ошибок обработчиков (задаёт мод).</summary>
         public Action<string> Log;
@@ -122,6 +147,7 @@ namespace MscMp.Client.Net
             try
             {
                 _tcp.EndConnect(ar);
+                _tcp.SendTimeout = 4000;
                 _stream = _tcp.GetStream();
                 HandshakeStatus = "TCP подключён. Ожидаю ответ сервера…";
 
@@ -170,6 +196,11 @@ namespace MscMp.Client.Net
             _tcp = null; _udp = null; _stream = null;
             _playerId = -1;
             _token = 0;
+            Weather = null;
+            _lastUdp = DateTime.MinValue;
+            ServerDay = PingMs = JitterMs = Dropped = 0;
+            Interlocked.Exchange(ref _tx, 0);
+            Interlocked.Exchange(ref _rx, 0);
             HandshakeStatus = null;
             _incoming = _header;
             _offset = 0;
@@ -191,6 +222,7 @@ namespace MscMp.Client.Net
             if (!IsConnected || _token == 0 || DateTime.UtcNow < _nextUdpBind) return;
             _nextUdpBind = DateTime.UtcNow.AddSeconds(2);
             SendUdp(MsgType.UdpBind, w => w.WriteUInt32(_token));
+            SendTcp(MsgType.Ping, w => w.WriteInt64(DateTime.UtcNow.Ticks));
         }
 
         private void PumpTcp()
@@ -242,6 +274,7 @@ namespace MscMp.Client.Net
         private void HandleTcpPacket(byte[] body)
         {
             if (body.Length < 1) return;
+            Interlocked.Add(ref _rx, body.Length + 4);
             var type = (MsgType)body[0];
             using (var r = new PacketReader(body, 1, body.Length - 1))
             {
@@ -258,6 +291,7 @@ namespace MscMp.Client.Net
                         NpcAuthorityId = r.ReadInt32();
                         WelcomeWallet = r.ReadSingle();
                         FeatureFlags = r.ReadByte();
+                        ServerDay = r.Remaining > 0 ? r.ReadByte() : 0;
                         IsConnected = true;
                         _nextUdpBind = DateTime.MinValue; // привязать UDP сразу
                         PumpUdpBind();
@@ -266,9 +300,20 @@ namespace MscMp.Client.Net
                         string reason = r.ReadString();
                         Fail("кикнут: " + reason);
                         return;
+                    case MsgType.Pong:
+                        long ms = (DateTime.UtcNow.Ticks - r.ReadInt64()) / TimeSpan.TicksPerMillisecond;
+                        if (ms >= 0 && ms < 60000)
+                        {
+                            if (PingMs > 0) JitterMs = (3 * JitterMs + Math.Abs(PingMs - (int)ms)) / 4;
+                            PingMs = (int)ms;
+                        }
+                        Dispatch(type, body);
+                        return;
                     case MsgType.Clock:
                     case MsgType.WakeUp:
                         ServerClock = r.ReadSingle();
+                        if (r.Remaining > 0) ServerDay = r.ReadByte();
+                        if (r.Remaining > 0) Weather=WeatherState.Read(r);
                         ClockVersion++;
                         // payload нужен и обработчику — перечитаем с начала
                         Dispatch(type, body);
@@ -286,9 +331,15 @@ namespace MscMp.Client.Net
 
         private void Dispatch(MsgType type, PacketReader r)
         {
-            if (OnMessage == null) return;
-            try { OnMessage(type, r); }
-            catch (Exception e) { LogHandlerError(type.ToString(), e); }
+            var handlers = _subscribers;
+            if (handlers == null) return;
+            long offset = r.Position;
+            foreach (ServerMessageHandler handler in handlers)
+            {
+                r.Position = offset;
+                try { handler(type, r); }
+                catch (Exception e) { LogHandlerError(type.ToString(), e); }
+            }
         }
 
         private void LogHandlerError(string what, Exception e)
@@ -307,13 +358,17 @@ namespace MscMp.Client.Net
                 try
                 {
                     byte[] data = udp.Receive(ref ep);
-                    if (data.Length < 6) continue;
+                    Interlocked.Add(ref _rx, data.Length);
+                    if (data.Length < 5) continue;
                     var type = (MsgType)data[4];
+                    if (data.Length == 5 && type != MsgType.UdpBind) continue;
                     Post(() =>
                     {
                         if (_udp != udp) return;
+                        _lastUdp = DateTime.UtcNow;
+                        if (type == MsgType.UdpBind) return;
                         using (var r = new PacketReader(data, 5, data.Length - 5))
-                            if (OnMessage != null) OnMessage(type, r);
+                            Dispatch(type, r);
                     });
                 }
                 catch (ObjectDisposedException) { break; }
@@ -346,11 +401,8 @@ namespace MscMp.Client.Net
                 using (var w = new PacketWriter())
                 {
                     fill(w);
-                    var body = w.ToArray((byte)type);
-                    var frame = new byte[body.Length + 4];
-                    BitConverter.GetBytes(body.Length).CopyTo(frame, 0);
-                    body.CopyTo(frame, 4);
-                    lock (stream) { stream.Write(frame, 0, frame.Length); stream.Flush(); }
+                    var frame = w.Frame((byte)type,null);
+                    lock (stream) { stream.Write(frame, 0, frame.Length); stream.Flush(); Interlocked.Add(ref _tx, frame.Length); }
                 }
             }
             catch (Exception e)
@@ -374,11 +426,9 @@ namespace MscMp.Client.Net
                 using (var w = new PacketWriter())
                 {
                     fill(w);
-                    var payload = w.ToArray((byte)type);
-                    var frame = new byte[payload.Length + 4];
-                    BitConverter.GetBytes(_token).CopyTo(frame, 0);
-                    payload.CopyTo(frame, 4);
+                    var frame = w.Frame((byte)type,_token);
                     udp.Send(frame, frame.Length);
+                    Interlocked.Add(ref _tx, frame.Length);
                 }
             }
             catch { }

@@ -41,7 +41,7 @@ namespace MscMp.Shared
 
         // ---- TCP: техника и предметы ----
         EnterVehicle = 40,  // C->S: vehicleId, место (водитель/пассажир); S->C: relay
-        ExitVehicle = 41,   // C->S: vehicleId
+        ExitVehicle = 41,   // vehicleId, S->C driverId (-1 for replay), optional stopped VehicleNetState
         VehicleOwnership = 42, // S->C: кто владеет состоянием техники
         ItemClaim = 43,     // C->S: itemId — я держу/передвигаю
         ItemRelease = 44,   // C->S: itemId, поза
@@ -49,11 +49,20 @@ namespace MscMp.Shared
         NpcBatch = 46,      // authority -> S -> остальные: состояния NPC
         ItemHeld = 47,      // S->C: string key, int32 playerId (-1 = свободен) — кто держит предмет
 
+        // ---- TCP: мир и обслуживание ----
+        Interaction = 48,   // scene key, open/on, optional local rotation
+        Product = 49,       // server-ordered creation, contents and consumption
+        Service = 55,       // maintenance values (vehicle, key, value)
+        Tow = 56,           // one native rope: two hook IDs or 255 for detached
+        BodyPatch = 57,     // bounded changes to a deformable mesh
+        Stock = 54,         // shop shelf key, previous and current Bought count
+
         // ---- UDP ----
         UdpBind = 50,       // C->S: токен (привязка UDP endpoint к сессии)
         UdpPlayerState = 51,// C->S / S->C(+playerId): поза игрока
         UdpVehicleState = 52,// C->S / S->C(+vehicleId): трансформ техники
         UdpItemState = 53,  // поза держимого предмета
+        UdpTowed = 58,      // pose of an unoccupied vehicle pulled by a driver
     }
 
     /// <summary>Место в технике.</summary>
@@ -79,7 +88,7 @@ namespace MscMp.Shared
 
     public static class Protocol
     {
-        public const int Version = 3;
+        public const int Version = 5;
         /// <summary>Сетевой идентификатор второй сатсумы (первая — 0).</summary>
         public const int Satsuma2VehicleId = 1;
 

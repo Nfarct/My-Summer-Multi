@@ -14,10 +14,20 @@ namespace MscMp.Client.Game
     /// </summary>
     public sealed class NpcSync
     {
-        /// <summary>Ключевые NPC (подтверждено аудитом: корни в сцене).</summary>
+        // Индексы соответствуют идентификаторам в пакетах NPC.
         private static readonly string[] NpcNames =
         {
-            "Teimo", "Police", "Suski", "Tohvakka", "ChurchGrandma"
+            // Legacy slots 0..3 matched audio emitters and entire job/traffic
+            // controllers by short name. Never move them, even on mixed clients.
+            null, null, null, null, "ChurchGrandma",
+            "HUMANS/Randomizer/Walkers/Kale","HUMANS/Randomizer/Walkers/Alpo",
+            "HUMANS/Randomizer/Walkers/Julli","HUMANS/Randomizer/Walkers/Rauno",
+            "HUMANS/Randomizer/Walkers/Kristian","HUMANS/Randomizer/Walkers/Unto",
+            "NPC_CARS/BusSpawnRykipohja/BUS","TRAIN/SpawnEast/TRAIN",
+            "STORE/TeimoInShop", "STORE/TeimoInBike",
+            "TRAFFIC/Police/Checkpoints/Cops/POLICECAR1",
+            "TRAFFIC/Police/Checkpoints/Cops/POLICECAR2",
+            "TRAFFIC/Lake/AIboat1"
         };
 
         private readonly MpConnection _conn;
@@ -32,7 +42,10 @@ namespace MscMp.Client.Game
         }
 
         private float _sendTimer;
-        private float _scanTimer;
+        private float _scanTimer, _refresh, _lastBatch;
+        private readonly Vector3[] _lastPos = new Vector3[NpcNames.Length];
+        private readonly Quaternion[] _lastRot = new Quaternion[NpcNames.Length];
+        private int _lastMask = -1;
 
         public NpcSync(MpConnection conn)
         {
@@ -45,6 +58,7 @@ namespace MscMp.Client.Game
         {
             Array.Clear(_npcs, 0, _npcs.Length);
             _remote.Clear();
+            _lastMask = -1;
             _scanTimer = 0f;
         }
 
@@ -56,8 +70,13 @@ namespace MscMp.Client.Game
             // Wire IDs are fixed slots, independent of which objects are active in this scene.
             for (int i = 0; i < NpcNames.Length; i++)
             {
-                if (_npcs[i] != null) continue;
+                if (NpcNames[i] == null) continue;
+                // The east and west train spawners reuse an ID. A disabled
+                // train can remain alive in the scene after its run ends.
+                if (_npcs[i] != null && _npcs[i].gameObject.activeInHierarchy) continue;
+                _npcs[i] = null;
                 var go = GameObject.Find(NpcNames[i]);
+                if (go==null && NpcNames[i]=="TRAIN/SpawnEast/TRAIN") go=GameObject.Find("TRAIN/SpawnWest/TRAIN");
                 if (go != null && go != GameAccess.Player) _npcs[i] = go.transform;
             }
         }
@@ -69,22 +88,37 @@ namespace MscMp.Client.Game
 
             if (_conn.IsNpcAuthority)
             {
+                _refresh -= dt;
                 _sendTimer -= dt;
                 if (_sendTimer > 0f) return;
                 _sendTimer = 0.1f;
 
                 // count должен совпадать с числом записей: раньше уничтоженные NPC пропускались,
                 // но учитывались в count, и приёмник читал за концом пакета.
-                int alive = 0;
-                foreach (var npc in _npcs) if (npc != null) alive++;
-                if (alive == 0) return;
+                int alive = 0, mask = 0;
+                bool changed = _refresh <= 0f;
+                for(int i=0;i<_npcs.Length;i++)
+                {
+                    var npc=_npcs[i];
+                    if (npc == null || !npc.gameObject.activeInHierarchy) continue;
+                    mask |= 1<<i;
+                    alive++;
+                    var q=npc.rotation;
+                    var prev=_lastRot[i];
+                    if (Vector3.Distance(npc.position,_lastPos[i])>.015f ||
+                        Mathf.Abs(q.x*prev.x+q.y*prev.y+q.z*prev.z+q.w*prev.w)<.99996f) changed=true;
+                }
+                if (!changed && mask==_lastMask) return;
+                _lastMask=mask;
+                _refresh=1.5f;
                 _conn.SendTcp(MsgType.NpcBatch, w =>
                 {
                     w.WriteByte((byte)alive);
                     for (int i = 0; i < _npcs.Length; i++)
                     {
                         var npc = _npcs[i];
-                        if (npc == null) continue;
+                        if ((mask & (1<<i)) == 0) continue;
+                        _lastPos[i]=npc.position; _lastRot[i]=npc.rotation;
                         w.WriteByte((byte)i);
                         w.WriteSingle(npc.position.x).WriteSingle(npc.position.y).WriteSingle(npc.position.z);
                         w.WriteSingle(npc.rotation.x).WriteSingle(npc.rotation.y).WriteSingle(npc.rotation.z).WriteSingle(npc.rotation.w);
@@ -94,14 +128,17 @@ namespace MscMp.Client.Game
             }
             else
             {
+                if (Time.time-_lastBatch > 2.5f) return;
                 // Применяем удалённые состояния
                 for (int i = 0; i < _npcs.Length; i++)
                 {
-                    if (_npcs[i] == null) continue;
+                    if (_npcs[i] == null || !_npcs[i].gameObject.activeInHierarchy) continue;
                     NpcSnapshot s;
                     if (!_remote.TryGetValue(i, out s)) continue;
-                    _npcs[i].position = s.Pos;
-                    _npcs[i].rotation = s.Rot;
+                    var npc=_npcs[i];
+                    float t = Vector3.Distance(npc.position,s.Pos)>3 ? 1f : Mathf.Clamp01(14f*dt);
+                    npc.position = npc.position - (npc.position-s.Pos)*t;
+                    npc.rotation = Quaternion.Slerp(npc.rotation,s.Rot,t);
                 }
             }
         }
@@ -110,6 +147,7 @@ namespace MscMp.Client.Game
         public void HandleBatch(PacketReader r)
         {
             _remote.Clear();
+            _lastBatch=Time.time;
             byte count = r.ReadByte();
             for (int i = 0; i < count && r.Remaining >= 33; i++)
             {
