@@ -268,7 +268,9 @@ namespace MscMp.Client.Game
             if (owner >= 0 && (!_holders.TryGetValue(key, out holder) || holder != owner)) return;
             ItemEntry e;
             if (!_items.TryGetValue(key, out e) || e.Object == null || e.Holder == _conn.PlayerId) return;
-            if (e.Mount != null && e.Mount.Installed) return;
+            // The final hand pose can arrive while PlayMaker is waiting for
+            // the next physics step to complete the joint.
+            if (e.Mount != null && (e.Mount.Installed || e.Mount.Pending)) return;
             var rb = e.Object.GetComponent<Rigidbody>();
             if (rb != null)
             {
@@ -362,7 +364,10 @@ namespace MscMp.Client.Game
                     ApplyDrop(e);
                 }
                 bool changed = obj != null && e.Mount != null && e.Mount.Dirty;
-                bool held = obj != null && player != null &&
+                // Picking up the block also parents installed pistons etc.
+                // under the hand. Only the free root needs a movement claim.
+                bool attached = e.Mount != null && (e.Mount.Installed || e.Mount.Pending);
+                bool held = !attached && obj != null && player != null &&
                     (obj == hand || obj.transform.IsChildOf(player.transform) ||
                      (hand != null && hand.transform.IsChildOf(obj.transform)));
                 if (!held) e.Denied = false;

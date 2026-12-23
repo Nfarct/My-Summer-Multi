@@ -9,6 +9,7 @@ partial class Review
     static void CheckMaintenance(int tcp, int udp, MpConnection host, MpConnection guest, WorldState world)
     {
         var oil = new ServiceValue { Key = "Fluid/Motor/Oilpan/Oil", Value = 2.75f };
+        var dial = new ServiceValue { Vehicle = ServiceValue.World, Key = "Stove/Power1", Value = 51.4f };
         var engine = new ServiceValue { Key = "Engine/Key", Value = 2 };
         var patch = new BodyPatch { Page = 2, Offset = new short[BodyPatch.Block * 3] };
         patch.Offset[7] = -45;
@@ -37,8 +38,18 @@ partial class Review
         {
             guest.SendTcp(MsgType.Service, engine.Write);
             guest.SendTcp(MsgType.BodyPatch, patch.Write);
+            guest.SendTcp(MsgType.Service, dial.Write);
             guest.SendTcp(MsgType.Service, oil.Write);
             Await(() => seen.ContainsKey(oil.Id), host, guest);
+            Check(seen.TryGetValue(dial.Id, out float power) && power == dial.Value &&
+                new ServiceValue { Vehicle = ServiceValue.World, Key = "Well/5", Value = 4.91f }.Valid() &&
+                !new ServiceValue { Vehicle = ServiceValue.World, Key = "Well/5", Value = 6 }.Valid() &&
+                !new ServiceValue { Vehicle = ServiceValue.World, Key = "Well/6", Value = 2 }.Valid() &&
+                !new ServiceValue { Vehicle = ServiceValue.World, Key = "Stove/Power5", Value = 1 }.Valid() &&
+                !new ServiceValue { Vehicle = ServiceValue.World, Key = "Sauna/Timer", Value = 400 }.Valid() &&
+                !new ServiceValue { Vehicle = ServiceValue.World, Key = "Sauna/Timer", Value = float.NaN }.Valid() &&
+                !new ServiceValue { Vehicle = 0, Key = "Stove/Power1", Value = 1 }.Valid(),
+                "Настройки дома передаются только для известных регуляторов и допустимых углов");
             Check(seen[oil.Id] == oil.Value && depth == 0 && !seen.ContainsKey(engine.Id),
                 "Второй механик доливает масло, но не подменяет зажигание или вмятины чужой симуляции");
             guest.SendTcp(MsgType.EnterVehicle, w => w.WriteInt32(0).WriteByte((byte)SeatKind.Driver));
@@ -65,6 +76,8 @@ partial class Review
                 extra.OnMessage += Observe;
                 extra.Connect("127.0.0.1", tcp, udp, "Mechanic", "");
                 Await(() => rope.Attached, host, guest, extra);
+                Check(seen.TryGetValue(dial.Id, out float replay) && replay == dial.Value,
+                    "Поздний вход получает положение регулятора плиты");
                 Check(parked, "После буксировки поздний игрок получает новую стоянку");
                 Check(depth == -45 && seen[oil.Id] == oil.Value && seen[engine.Id] == 2,
                     "Поздний вход получает жидкости, зажигание, трос и вмятину");
@@ -78,6 +91,12 @@ partial class Review
             guest.SendTcp(MsgType.ExitVehicle, w => w.WriteInt32(0));
             Await(() => !rope.Attached && world.GetVehicleOwner(0) < 0, host, guest);
             Check(rope.Revision == 2 && rope.Other(0) == -1, "После снятия троса буксировка прекращается");
+            Check(new ServiceValue { Key = "Timing/CamshaftGear", Value = 355 }.Valid() &&
+                new ServiceValue { Key = "Timing/GearMesh", Value = 180 }.Valid() &&
+                !new ServiceValue { Key = "Timing/GearMesh", Value = -1 }.Valid() &&
+                !new ServiceValue { Key = "Timing/CamshaftGear", Value = 365 }.Valid() &&
+                !new ServiceValue { Vehicle = 1, Key = "Timing/CamshaftGear", Value = 90 }.Valid(),
+                "Угол шестерни распредвала ограничен оборотом и общей базой деталей");
             Check(new ServiceValue { Key = "Terminal/Starter", Value = 8 }.Valid() &&
                 !new ServiceValue { Key = "Terminal/Starter", Value = 9 }.Valid() &&
                 !new ServiceValue { Key = "Terminal/Positive", Value = 4.5f }.Valid(),

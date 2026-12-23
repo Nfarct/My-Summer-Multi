@@ -14,14 +14,19 @@ namespace MscMp.Client.Game
     /// </summary>
     public sealed class NpcSync
     {
-        /// <summary>Ключевые NPC (подтверждено аудитом: корни в сцене).</summary>
+        // Индексы соответствуют идентификаторам в пакетах NPC.
         private static readonly string[] NpcNames =
         {
-            "Teimo", "Police", "Suski", "Tohvakka", "ChurchGrandma",
+            // Legacy slots 0..3 matched audio emitters and entire job/traffic
+            // controllers by short name. Never move them, even on mixed clients.
+            null, null, null, null, "ChurchGrandma",
             "HUMANS/Randomizer/Walkers/Kale","HUMANS/Randomizer/Walkers/Alpo",
             "HUMANS/Randomizer/Walkers/Julli","HUMANS/Randomizer/Walkers/Rauno",
             "HUMANS/Randomizer/Walkers/Kristian","HUMANS/Randomizer/Walkers/Unto",
-            "NPC_CARS/BusSpawnRykipohja/BUS","TRAIN/SpawnEast/TRAIN"
+            "NPC_CARS/BusSpawnRykipohja/BUS","TRAIN/SpawnEast/TRAIN",
+            "STORE/TeimoInShop", "STORE/TeimoInBike",
+            "TRAFFIC/Police/Checkpoints/Cops/POLICECAR1",
+            "TRAFFIC/Police/Checkpoints/Cops/POLICECAR2"
         };
 
         private readonly MpConnection _conn;
@@ -64,6 +69,7 @@ namespace MscMp.Client.Game
             // Wire IDs are fixed slots, independent of which objects are active in this scene.
             for (int i = 0; i < NpcNames.Length; i++)
             {
+                if (NpcNames[i] == null) continue;
                 // The east and west train spawners reuse an ID. A disabled
                 // train can remain alive in the scene after its run ends.
                 if (_npcs[i] != null && _npcs[i].gameObject.activeInHierarchy) continue;

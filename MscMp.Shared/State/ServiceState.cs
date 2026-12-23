@@ -5,6 +5,8 @@ namespace MscMp.Shared
     // Keys select registered bindings only. They are never evaluated as Unity paths.
     public sealed class ServiceValue
     {
+        // Shared controls use a reserved scope, never a vehicle index.
+        public const byte World = byte.MaxValue;
         public byte Vehicle;
         public string Key;
         public float Value;
@@ -14,8 +16,22 @@ namespace MscMp.Shared
 
         public bool Valid()
         {
-            if (Vehicle >= (int)VehicleId.Count || string.IsNullOrEmpty(Key) || Key.Length > 80 ||
+            if (string.IsNullOrEmpty(Key) || Key.Length > 80 ||
                 float.IsNaN(Value) || float.IsInfinity(Value)) return false;
+            if (Vehicle == World)
+            {
+                switch (Key)
+                {
+                    case "Well/1": case "Well/2": case "Well/3": case "Well/4": case "Well/5":
+                        return Value >= 0f && Value <= 5f;
+                    case "Sauna/Power": return Value >= 1f && Value <= 150f;
+                    case "Sauna/Timer": return Value >= 0f && Value <= 120f;
+                    case "Stove/Power1": case "Stove/Power2": case "Stove/Power3": case "Stove/Power4":
+                        return Value >= 0f && Value <= 330f;
+                    default: return false;
+                }
+            }
+            if (Vehicle >= (int)VehicleId.Count) return false;
             foreach (char ch in Key)
                 if (!(ch >= 'A' && ch <= 'Z' || ch >= 'a' && ch <= 'z' || ch >= '0' && ch <= '9' ||
                     ch == '_' || ch == '/' || ch == ' ')) return false;
@@ -23,6 +39,7 @@ namespace MscMp.Shared
             if (Vehicle > 1) return false;
             if (Key == "Terminal/Starter" || Key == "Terminal/Positive" || Key == "Terminal/Negative")
                 return Value >= 0 && Value <= 8 && Value == (int)Value;
+            if (Key == "Timing/CamshaftGear" || Key == "Timing/GearMesh") return Vehicle == 0 && Value >= 0f && Value <= 360f;
             if (Key == "Engine/Temperature") return Vehicle == 0 && Value >= -60 && Value <= 300;
             if (Key == "Engine/Key") return Value >= 0 && Value <= 4 && Value == (int)Value;
             if (Key == "Wear/GearboxDamageType") return Value >= 0 && Value <= 32 && Value == (int)Value;

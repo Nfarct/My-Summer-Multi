@@ -18,7 +18,7 @@ namespace MscMp.Client
         public override string ID => "MscMpClient";
         public override string Name => "My Summer Multi";
         public override string Author => "MysumerMulti";
-        public override string Version => "0.4.3";
+        public override string Version => "0.4.4";
         public override string Description =>
             "Мультиплеер через выделенный сервер: 2 сатсумы, раздельные кошельки/виталсы, пассажирские места.";
 

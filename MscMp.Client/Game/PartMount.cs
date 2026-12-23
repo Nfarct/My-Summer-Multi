@@ -165,13 +165,86 @@ namespace MscMp.Client.Game
             }
         }
 
+        // A loose engine is a tree of parts. Its sockets are under the block,
+        // crankshaft, head etc., outside both car hierarchies. Follow only the
+        // removal FSM's local trigger, with a pivot on a registered component.
+        private static Socket ComponentSocket(GameObject part, PlayMakerFSM removal,
+            HashSet<GameObject> registered, Dictionary<GameObject, GameObject> copies)
+        {
+            var trigger = Variable(removal, "Trigger");
+            if (trigger == null) return null;
+            var root = trigger.transform;
+            while (root != null && !registered.Contains(root.gameObject)) root = root.parent;
+            if (root == null || root.gameObject == part) return null;
+            bool second = part.name.EndsWith("_MP2", System.StringComparison.Ordinal);
+            if (second && !root.name.EndsWith("_MP2", System.StringComparison.Ordinal))
+            {
+                GameObject copy;
+                if (!copies.TryGetValue(root.gameObject, out copy) || copy == null) return null;
+                var counterpart = Counterpart(trigger.transform, root, copy.transform);
+                if (counterpart == null) return null;
+                root = copy.transform;
+                trigger = counterpart.gameObject;
+            }
+            if (second != root.name.EndsWith("_MP2", System.StringComparison.Ordinal)) return null;
+            var db = Variable(removal, "db_ThisPart");
+            foreach (var f in trigger.GetComponents<PlayMakerFSM>())
+            {
+                if (f.FsmName != "Assembly") continue;
+                var parent = Variable(f, "Parent");
+                var value = f.Fsm.Variables.FindFsmGameObject("Part");
+                if (parent == null || value == null || !parent.transform.IsChildOf(root)) continue;
+                if (db == null || (db != Variable(f, "db_ThisPart") &&
+                    db != Variable(f, "db_ThisPart1") && db != Variable(f, "db_ThisPart2"))) continue;
+                if (second)
+                {
+                    // A cloned cover may still point to the original flywheel's
+                    // masked bolts. Remap local references, not database globals.
+                    foreach (var owner in part.GetComponents<PlayMakerFSM>())
+                        foreach (var local in owner.Fsm.Variables.GameObjectVariables)
+                        {
+                            if (local.Value == null) continue;
+                            var node = local.Value.transform;
+                            for (var ancestor = node; ancestor != null; ancestor = ancestor.parent)
+                            {
+                                GameObject destination;
+                                if (!copies.TryGetValue(ancestor.gameObject, out destination)) continue;
+                                var mapped = Counterpart(node, ancestor, destination.transform);
+                                if (mapped != null) local.Value = mapped.gameObject;
+                                break;
+                            }
+                        }
+                    removal.Fsm.Variables.FindFsmGameObject("Trigger").Value = trigger;
+                    foreach (var name in new[] { "Part1", "Part2" })
+                    {
+                        var variant = f.Fsm.Variables.FindFsmGameObject(name);
+                        GameObject copy;
+                        if (variant != null && variant.Value != null && copies.TryGetValue(variant.Value, out copy))
+                            variant.Value = copy;
+                    }
+                }
+                return new Socket { Assembly=f, Parent=parent, Part=value,
+                    Database=db, Car=(byte)(second ? 2 : 1) };
+            }
+            return null;
+        }
+
         internal static Dictionary<GameObject, PartMount> Scan(IEnumerable<GameObject> objects)
         {
             var list = new List<Socket>();
             ScanCar(list, VehicleRegistry.Get((int)VehicleId.Satsuma), 1);
             ScanCar(list, VehicleRegistry.Get((int)VehicleId.Satsuma2), 2);
             var results = new Dictionary<GameObject, PartMount>();
-            foreach (var go in objects)
+            var registered = new HashSet<GameObject>(objects);
+            var copies = new Dictionary<GameObject, GameObject>();
+            for (int i = 0; i < PartsDoubler.Originals.Count && i < PartsDoubler.Clones.Count; i++)
+            {
+                var original = PartsDoubler.Originals[i].Value;
+                var copy = PartsDoubler.Clones[i].Value;
+                if (original != null && copy != null && copy.name == original.name + "_MP2")
+                    copies[original] = copy;
+            }
+            foreach (var go in registered)
             {
                 if (go == null) continue;
                 foreach (var removal in go.GetComponents<PlayMakerFSM>())
@@ -185,7 +258,13 @@ namespace MscMp.Client.Game
                         if (mount == null) mount = new PartMount(go, removal);
                         mount._sockets[slot.Car] = slot;
                     }
-                    if (mount == null) continue;
+                    if (mount == null)
+                    {
+                        var component = ComponentSocket(go, removal, registered, copies);
+                        if (component == null) continue;
+                        mount = new PartMount(go, removal);
+                        mount._sockets[component.Car] = component;
+                    }
                     mount.BindSecondCar();
                     var listener = go.GetComponent<MountListener>();
                     if (listener == null) listener = go.AddComponent<MountListener>();
@@ -283,7 +362,13 @@ namespace MscMp.Client.Game
         {
             RestoreJoint();
             var car = CurrentCar();
-            _removal.SendEvent("REMOVE");
+            // The clutch cover interprets REMOVE outside "Mouse over" as
+            // a request to check the gearbox. Replay the native removal state
+            // when the other player has already detached this specific part.
+            if (!_part.name.StartsWith("clutch cover plate(", System.StringComparison.Ordinal) ||
+                _removal.Fsm.GetState("Gearbox 2") == null ||
+                !SceneState.Enter(_removal, "Remove part"))
+                _removal.SendEvent("REMOVE");
             if (CurrentCar() == 0) ReleaseLatch(car);
         }
 

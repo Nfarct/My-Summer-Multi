@@ -135,13 +135,13 @@ try
         a.SendTcp(MsgType.ItemRelease, w => w.WriteString(key));
     }
     Barrier();
-    Ensure(mounts.Length == 40 && mounts.All(k => mounted[k] == Car(k)), "40 part assignments and bolt records");
+    Ensure(mounts.Length == 112 && mounts.All(k => mounted[k] == Car(k)), "112 part assignments and bolt records");
     foreach (bool open in new[]{true, false})
     {
         foreach (var key in doors)
             a.SendTcp(MsgType.Interaction, new InteractionState { Key = key, Open = open, Angle = true, Rotation = NetQuaternion.Identity }.Write);
         Barrier();
-        Ensure(doors.Length == 89 && toggled.Count == 89 && doors.All(k => toggled[k] == open), "89 interactions: " + open);
+        Ensure(doors.Length == 91 && toggled.Count == doors.Length && doors.All(k => toggled[k] == open), "91 interactions " + open);
     }
     string Key(int id) => "mp/" + id.ToString("x32");
     for (int i = 0; i < kinds.Length; i++)
@@ -181,7 +181,7 @@ try
     Pump(() => Get<WorldState>("_world").PlayerCount == 1);
     toggled.Clear(); products.Clear(); mounted.Clear(); released.Clear();
     b.Connect("127.0.0.1", tcp, udp, "Second", "");
-    Pump(() => b.IsConnected && toggled.Count == 89 && mounted.Count == mounts.Length && products.Count == 22 &&
+    Pump(() => b.IsConnected && toggled.Count == doors.Length && mounted.Count == mounts.Length && products.Count == 22 &&
         released.Count == items.Length - mounts.Length);
     Barrier();
     Ensure(toggled.Values.All(open=>!open) && kinds.Select((k,i) => products.ContainsKey(Key(i)) == (i%2!=0)).All(x=>x),

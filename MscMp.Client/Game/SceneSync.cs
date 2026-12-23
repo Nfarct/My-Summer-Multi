@@ -32,8 +32,8 @@ namespace MscMp.Client.Game
             public FsmBool Flag;
             public Transform Hinge;
             public Quaternion Last;
-            public bool Value, Ready;
-            public float Quiet;
+            public bool Value, Ready, SideDoor, Boot;
+            public float Quiet, RelatchAt;
         }
 
         private readonly MpConnection _net;
@@ -71,7 +71,22 @@ namespace MscMp.Client.Game
             _timer = .9f;
             foreach (var f in Resources.FindObjectsOfTypeAll<PlayMakerFSM>())
             {
-                if (f == null || f.FsmName != "Use" || f.transform.parent == null && !f.gameObject.activeInHierarchy) continue;
+                if (f == null || f.transform.parent == null && !f.gameObject.activeInHierarchy) continue;
+                if (f.FsmName == "Switch" || f.FsmName == "Use" && f.name == "Switch")
+                {
+                    var path = Key(f.transform);
+                    bool valve = path == "YARD/Building/BATHROOM/Shower/Valve" && f.FsmName == "Switch";
+                    bool diverter = path == "YARD/Building/BATHROOM/Shower/Switch" && f.FsmName == "Use";
+                    if (valve || diverter)
+                    {
+                        var toggle = f.Fsm.Variables.FindFsmBool(valve ? "Valve" : "ShowerSwitch");
+                        string on = valve ? "ON" : "Shower", off = valve ? "OFF" : "State 1";
+                        if (toggle != null && f.Fsm.GetState(on) != null && f.Fsm.GetState(off) != null)
+                            _doors[path] = new Door { Key = path, Fsm = f, Flag = toggle, Open = on, Close = off };
+                        continue;
+                    }
+                }
+                if (f.FsmName != "Use") continue;
                 var v = f.Fsm.Variables;
                 var flag = v.FindFsmBool("DoorOpen") ?? v.FindFsmBool("Open") ?? v.FindFsmBool("SwitchOn") ?? v.FindFsmBool("Switch");
                 if (f.name == "flashlight(itemx)") flag = v.FindFsmBool("On");
@@ -89,9 +104,35 @@ namespace MscMp.Client.Game
                 var hinge = door != null && door.Value != null ? door.Value.transform : f.transform;
                 if (garage || hinge.GetComponent<HingeJoint>() != null || hinge.name.Contains("(Clone)"))
                     entry.Hinge = hinge;
+                entry.SideDoor = entry.Open == "Open door" &&
+                    (entry.Key.StartsWith("door left(Clone)", StringComparison.Ordinal) ||
+                     entry.Key.StartsWith("door right(Clone)", StringComparison.Ordinal));
+                entry.Boot = entry.Key.StartsWith("bootlid(Clone)", StringComparison.Ordinal) &&
+                    entry.Key.EndsWith("/Handles", StringComparison.Ordinal);
                 if (!_doors.ContainsKey(entry.Key)) _doors.Add(entry.Key, entry);
             }
             MscMpClient.LogLine("Двери и выключатели: " + Count);
+        }
+
+        private static void Align(Transform hinge, Quaternion rotation)
+        {
+            hinge.localRotation = rotation;
+            var rb = hinge.GetComponent<Rigidbody>();
+            if (rb == null || rb.isKinematic) return;
+            rb.rotation = hinge.rotation;
+            rb.angularVelocity = Vector3.zero;
+        }
+
+        private static void ClosePanel(Door door)
+        {
+            Align(door.Hinge, Quaternion.identity);
+            if (!door.SideDoor) return;
+            // "Reset 2" can lock an open door at its travel limit. Closing
+            // from there must release that stop before adding the new latch.
+            foreach (var old in door.Hinge.GetComponents<FixedJoint>())
+                if (old.connectedBody != null && door.Hinge.IsChildOf(old.connectedBody.transform))
+                    UnityEngine.Object.Destroy(old);
+            door.RelatchAt = Time.time + .12f;
         }
 
         internal void Update(float dt)
@@ -104,25 +145,64 @@ namespace MscMp.Client.Game
                 if (d.Fsm == null || !d.Fsm.enabled || !d.Fsm.gameObject.activeInHierarchy) continue;
                 bool physical = d.Hinge != null && d.Hinge.GetComponent<HingeJoint>() != null;
                 if (d.Flag == null && !physical) continue;
+                // The native door action assumes the hinge is still present.
+                // A loose Satsuma door may lose it before Use disables itself.
+                bool panel = d.SideDoor || d.Boot;
+                if (panel && !physical) continue;
                 bool open = d.Flag != null && d.Flag.Value;
                 var q = physical ? d.Hinge.localRotation : Quaternion.identity;
+                // Drop on the boot lid can finish at the stop without clearing
+                // Open. Only infer closure after seeing the lid swing away.
+                if (d.Boot && d.Ready && d.Value && open &&
+                    Quaternion.Angle(d.Last, Quaternion.identity) > 10f &&
+                    Quaternion.Angle(q, Quaternion.identity) < 2f)
+                {
+                    open = d.Flag.Value = false;
+                    SceneState.Enter(d.Fsm, d.Close);
+                }
+                if (panel && !open)
+                {
+                    if (d.Ready && d.Value) ClosePanel(d);
+                    if (d.RelatchAt > 0f)
+                    {
+                        Align(d.Hinge, Quaternion.identity);
+                        var body = d.Hinge.GetComponent<Rigidbody>();
+                        var car = d.Hinge.GetComponent<HingeJoint>().connectedBody;
+                        if (car != null && body != null && !body.isKinematic)
+                        {
+                            body.velocity = car.GetPointVelocity(body.position);
+                            body.angularVelocity = car.angularVelocity;
+                        }
+                        if (Time.time >= d.RelatchAt)
+                        {
+                            if (d.Hinge.GetComponent<FixedJoint>() == null)
+                                SceneState.Enter(d.Fsm, d.Close);
+                            d.RelatchAt = 0f;
+                        }
+                    }
+                    q = Quaternion.identity;
+                }
+                else d.RelatchAt = 0f;
                 InteractionState incoming;
                 if (_pending.TryGetValue(d.Key, out incoming))
                 {
                     if (d.Ready && open == incoming.Open && (!physical || !incoming.Angle ||
                         Quaternion.Angle(q, new Quaternion(incoming.Rotation.X, incoming.Rotation.Y, incoming.Rotation.Z, incoming.Rotation.W)) < .1f))
                     { _pending.Remove(d.Key); continue; }
+                    // Seat the closed panel before the native FSM creates
+                    // its latch. Otherwise it can lock at the last open angle.
+                    if (panel && open && !incoming.Open) ClosePanel(d);
                     if (d.Flag != null && open != incoming.Open &&
                         !SceneState.Enter(d.Fsm, incoming.Open ? d.Open : d.Close)) continue;
-                    // Some switches only flip their flag in the preceding Position state.
-                    if (d.Flag != null && (d.Open == "ON" || d.Flag.Name == "On")) d.Flag.Value = incoming.Open;
+                    // Open/Close can be animation-only. Remote replay skips
+                    // the earlier BoolFlip on tool cases, traps and the Gifu valve.
+                    if (d.Flag != null && (panel || d.Open == "ON" || d.Open == "Open" || d.Open == "Shower"))
+                        d.Flag.Value = incoming.Open;
                     if (incoming.Angle && physical)
                     {
                         var a = incoming.Rotation;
-                        q = new Quaternion(a.X, a.Y, a.Z, a.W);
-                        d.Hinge.localRotation = q;
-                        var rb = d.Hinge.GetComponent<Rigidbody>();
-                        if (rb != null && !rb.isKinematic) rb.angularVelocity = Vector3.zero;
+                        q = panel && !incoming.Open ? Quaternion.identity : new Quaternion(a.X, a.Y, a.Z, a.W);
+                        Align(d.Hinge, q);
                     }
                     _pending.Remove(d.Key);
                     d.Quiet = Time.time + .25f;

@@ -278,6 +278,20 @@ partial class Review
             items.Update(.1f);
             Check(!mount.Installed, "При входе старая копия сиденья снимается с машины");
             Check(remote.Body.position.x == 23, "Снятое сиденье появляется там, где его оставили после переноса");
+            mount.Pending = true;
+            items.HandleRemoteTransform(seat, new Vector3(88, 0, 0), new Quaternion());
+            Check(remote.Body.position.x == 23, "Запоздалая позиция руки не сдвигает деталь во время установки");
+            remote.transform.parent = GameAccess.Player.transform;
+            items.Update(.1f);
+            Check(!(bool)entry.GetType().GetField("ClaimPending").GetValue(entry), "Ожидающая крепления деталь не требует владения");
+            mount.Installed = true;
+            mount.Pending = false;
+            items.Update(.1f);
+            Check(!(bool)entry.GetType().GetField("ClaimPending").GetValue(entry), "Перенос узла не запрашивает владение каждой установленной деталью");
+            remote.transform.parent = null;
+            mount.Installed = false;
+            items.HandleRemoteTransform(seat, new Vector3(29, 0, 0), new Quaternion());
+            Check(remote.Body.position.x == 29, "После отмены установки свободная деталь снова перемещается");
         }
         finally { again.Disconnect(); }
         Await(() => world.PlayerCount == 2, sender, observer);
@@ -466,18 +480,25 @@ partial class Review
 
             var npc = Field<NpcSync>(mod, "_npcs");
             var police = new GameObject("Police");
-            GameObject.scene.Add("Police", police);
+            GameObject.scene.Add("TRAFFIC/Police/Checkpoints/Cops/POLICECAR1", police);
             npc.Update(0.1f);
             bool batch = false;
             b.OnMessage += (t, r) => { if (t == MsgType.NpcBatch) batch = true; };
             var teimo = new GameObject("Teimo");
             teimo.transform.position = new Vector3(15, 0, 0);
-            GameObject.scene.Add("Teimo", teimo);
+            GameObject.scene.Add("STORE/TeimoInShop", teimo);
+            var audio = new GameObject("Teimo");
+            GameObject.scene.Add("Teimo", audio);
             new NpcSync(a).Update(0.1f);
             Await(() => batch, a, b);
             npc.Update(0.1f);
             Check(police.transform.position.x == 0, "Если у гостя нет Teimo, Police остаётся в X=0. Получено X=" + police.transform.position.x);
 
+            npc.Update(2.1f);
+            Check(teimo.transform.position.x == 15 && audio.transform.position.x == 0 &&
+                Field<Transform[]>(npc, "_npcs")[13] == teimo.transform &&
+                Field<Transform[]>(npc, "_npcs")[0] == null,
+                "Продавец привязан к магазину, одноимённый источник звука исключён");
             const string eastName = "TRAIN/SpawnEast/TRAIN", westName = "TRAIN/SpawnWest/TRAIN";
             var east = new GameObject("TRAIN");
             var west = new GameObject("TRAIN");
@@ -503,6 +524,9 @@ partial class Review
             Check(west.transform.position.x == 52, "Старые пакеты не удерживают поезд после потери связи");
             Time.time = currentTime;
             GameObject.scene.Remove(westName);
+            GameObject.scene.Remove("STORE/TeimoInShop");
+            GameObject.scene.Remove("TRAFFIC/Police/Checkpoints/Cops/POLICECAR1");
+            GameObject.scene.Remove("Teimo");
             int formerDriver = a.PlayerId;
             a.Disconnect();
             Await(() => world.PlayerCount == 1 && b.IsClockAuthority && vehicles.Driver(Boat) == -1, b);

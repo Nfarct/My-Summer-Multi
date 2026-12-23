@@ -51,6 +51,8 @@ interaction STORE/LOD/ShopFunctions/Switches/switch_pumps
 interaction TRAFFIC/VehiclesDirtRoad/Rally/FITTAN/DriverDoors/doorr/Pivot/Handle
 interaction WATERFACILITY/LOD/Door/Door 1/Handle
 interaction YARD/Building/BATHROOM/DoorBathroom/Pivot/Handle
+interaction YARD/Building/BATHROOM/Shower/Switch
+interaction YARD/Building/BATHROOM/Shower/Valve
 interaction YARD/Building/BEDROOM1/DoorBedroom1/Pivot/Handle
 interaction YARD/Building/BEDROOM2/DoorBedroom2/Pivot/Handle
 interaction YARD/Building/Dynamics/FuseTable/Fusetable/MainSwitch
@@ -380,6 +382,10 @@ item wishbone fl(Clone)#44
 item wishbone fl(Clone)_MP2#44
 item wishbone fr(Clone)#45
 item wishbone fr(Clone)_MP2#45
+mount airfilter(Clone)#113
+mount airfilter(Clone)_MP2#113
+mount alternator(Clone)#76
+mount alternator(Clone)_MP2#76
 mount back panel(Clone)#16
 mount back panel(Clone)_MP2#16
 mount bootlid(Clone)#8
@@ -388,14 +394,38 @@ mount bumper front(Clone)#1
 mount bumper front(Clone)_MP2#1
 mount bumper rear(Clone)#2
 mount bumper rear(Clone)_MP2#2
+mount camshaft gear(Clone)#78
+mount camshaft gear(Clone)_MP2#78
+mount camshaft(Clone)#79
+mount camshaft(Clone)_MP2#79
+mount clutch cover plate(Clone)#81
+mount clutch cover plate(Clone)_MP2#81
+mount clutch disc(Clone)#82
+mount clutch disc(Clone)_MP2#82
+mount clutch pressure plate(Clone)#83
+mount clutch pressure plate(Clone)_MP2#83
+mount crankshaft pulley(Clone)#84
+mount crankshaft pulley(Clone)_MP2#84
+mount crankshaft(Clone)#85
+mount crankshaft(Clone)_MP2#85
+mount cylinder head(Clone)#86
+mount cylinder head(Clone)_MP2#86
+mount dashboard meters(Clone)#18
+mount dashboard meters(Clone)_MP2#18
 mount dashboard(Clone)#74
 mount dashboard(Clone)_MP2#74
+mount distributor(Clone)#87
+mount distributor(Clone)_MP2#87
 mount door left(Clone)#3
 mount door left(Clone)_MP2#3
 mount door right(Clone)#4
 mount door right(Clone)_MP2#4
+mount drive gear(Clone)#88
+mount drive gear(Clone)_MP2#88
 mount electrics(Clone)#89
 mount electrics(Clone)_MP2#89
+mount engine plate(Clone)#90
+mount engine plate(Clone)_MP2#90
 mount exhaust muffler(Clone)#14
 mount exhaust muffler(Clone)_MP2#14
 mount exhaust pipe(Clone)#13
@@ -404,22 +434,66 @@ mount fender left(Clone)#5
 mount fender left(Clone)_MP2#5
 mount fender right(Clone)#6
 mount fender right(Clone)_MP2#6
+mount flywheel(Clone)#91
+mount flywheel(Clone)_MP2#91
+mount fuel pump(Clone)#92
+mount fuel pump(Clone)_MP2#92
 mount fuel tank(Clone)#15
 mount fuel tank(Clone)_MP2#15
+mount gearbox(Clone)#94
+mount gearbox(Clone)_MP2#94
+mount head gasket(Clone)#95
+mount head gasket(Clone)_MP2#95
 mount headlight left(Clone)#26
 mount headlight left(Clone)_MP2#26
 mount headlight right(Clone)#27
 mount headlight right(Clone)_MP2#27
 mount hood(Clone)#7
 mount hood(Clone)_MP2#7
+mount inspection cover(Clone)#93
+mount inspection cover(Clone)_MP2#93
+mount main bearing1(Clone)#96
+mount main bearing1(Clone)_MP2#96
+mount main bearing2(Clone)#97
+mount main bearing2(Clone)_MP2#97
+mount main bearing3(Clone)#98
+mount main bearing3(Clone)_MP2#98
+mount oilpan(Clone)#100
+mount oilpan(Clone)_MP2#100
+mount piston1(Clone)#101
+mount piston1(Clone)_MP2#101
+mount piston2(Clone)#102
+mount piston2(Clone)_MP2#102
+mount piston3(Clone)#103
+mount piston3(Clone)_MP2#103
+mount piston4(Clone)#104
+mount piston4(Clone)_MP2#104
+mount radiator hose2(Clone)#112
+mount radiator hose2(Clone)_MP2#112
+mount rocker cover gt(Clone)#120
+mount rocker cover gt(Clone)_MP2#120
+mount rocker cover(Clone)#105
+mount rocker cover(Clone)_MP2#105
+mount rocker shaft(Clone)#106
+mount rocker shaft(Clone)_MP2#106
 mount seat driver(Clone)#10
 mount seat driver(Clone)_MP2#10
 mount seat passenger(Clone)#11
 mount seat passenger(Clone)_MP2#11
 mount seat rear(Clone)#12
 mount seat rear(Clone)_MP2#12
+mount starter(Clone)#107
+mount starter(Clone)_MP2#107
 mount subwoofer panel(Clone)#17
 mount subwoofer panel(Clone)_MP2#17
+mount timing chain(Clone)#108
+mount timing chain(Clone)_MP2#108
+mount timing cover(Clone)#109
+mount timing cover(Clone)_MP2#109
+mount water pump pulley(Clone)#110
+mount water pump pulley(Clone)_MP2#110
+mount water pump(Clone)#111
+mount water pump(Clone)_MP2#111
 product Alternatorbelt
 product Battery
 product Beer

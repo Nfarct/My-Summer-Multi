@@ -185,6 +185,43 @@ namespace MscMp.Client.Game
                 }
                 if (group != "DatabaseMotor" && group != "DatabaseMechanics" &&
                     group != "DatabaseBody" && group != "DatabaseOrders") continue;
+                if (group == "DatabaseMotor" && f.name == "CamshaftGear")
+                {
+                    var angle = v.FindFsmFloat("Angle");
+                    var index = v.FindFsmInt("Int");
+                    var mesh = v.FindFsmGameObject("Mesh");
+                    var gear = v.FindFsmGameObject("ThisPart");
+                    // Unity's Euler X folds after 90 degrees. The game can
+                    // report Angle=0 at both 0 and 180 degrees of mesh rotation.
+                    // Preserve the actual turn separately from the simulation.
+                    if (mesh != null && mesh.Value != null)
+                        Bind(0, "Timing/GearMesh", () =>
+                        {
+                            if (mesh.Value == null) return 0f;
+                            var q = mesh.Value.transform.localRotation;
+                            return Mathf.Repeat(Mathf.Atan2(q.x, q.w) * 2f * Mathf.Rad2Deg, 360f);
+                        }, degrees =>
+                        {
+                            if (mesh.Value != null)
+                                mesh.Value.transform.localRotation = Quaternion.Euler(degrees, 0f, 0f);
+                        }, .1f);
+                    if (angle != null && index != null)
+                        Bind(0, "Timing/CamshaftGear", () => angle.Value, degrees =>
+                        {
+                            angle.Value = degrees;
+                            index.Value = Mathf.RoundToInt(degrees);
+                            // The installed gear only reads the database in its
+                            // initial Set angle state. Do not restart BoltCheck
+                            // on a tightened gear just to refresh its mesh.
+                            if (gear == null || gear.Value == null) return;
+                            foreach (var check in gear.Value.GetComponents<PlayMakerFSM>())
+                            {
+                                if (check.FsmName != "BoltCheck") continue;
+                                var current = check.Fsm.Variables.FindFsmFloat("Angle");
+                                if (current != null) current.Value = degrees;
+                            }
+                        }, .01f);
+                }
                 string part = group.Substring("Database".Length) + "/" + f.name;
                 Flag(0, "Damage/" + part, v.FindFsmBool("Damaged"), broken =>
                 {
@@ -234,9 +271,67 @@ namespace MscMp.Client.Game
                 if (f.Name.StartsWith("Wear", StringComparison.Ordinal)) Number(id, "Wear/" + f.Name, f, .02f);
         }
 
+        private void BindWell(int index)
+        {
+            var obj = GameObject.Find("JOBS/HouseShit" + index + "/WasteWell_2000litre/Shit/Level" +
+                index + "/ShitLevelTrigger");
+            if (obj == null) return;
+            foreach (var fsm in obj.GetComponents<PlayMakerFSM>())
+            {
+                if (fsm.FsmName != "Level") continue;
+                var vars = fsm.Fsm.Variables;
+                var height = vars.FindFsmFloat("ShitLevel");
+                var surface = vars.FindFsmGameObject("Level");
+                if (height == null || surface == null || surface.Value == null) continue;
+                // The normal refill state adds to the stored height and can
+                // trigger a phone call. Replaying a level must do neither.
+                Bind(ServiceValue.World, "Well/" + index, () => height.Value, value =>
+                {
+                    height.Value = value;
+                    if (surface.Value == null) return;
+                    var point = surface.Value.transform.localPosition;
+                    point.y = value;
+                    surface.Value.transform.localPosition = point;
+                }, .01f);
+                return;
+            }
+        }
+
+        private void BindDial(string path, string key, string field)
+        {
+            var obj = GameObject.Find("YARD/Building/" + path);
+            if (obj == null) return;
+            foreach (var fsm in obj.GetComponents<PlayMakerFSM>())
+            {
+                if (fsm.FsmName != "Screw" || fsm.Fsm.GetState("Screw") == null ||
+                    fsm.Fsm.GetState("Unscrew") == null) continue;
+                var vars = fsm.Fsm.Variables;
+                var position = vars.FindFsmFloat(field);
+                var step = vars.FindFsmFloat("ScrewAmount");
+                if (position == null || step == null) continue;
+                Bind(ServiceValue.World, key, () => position.Value, target =>
+                {
+                    if (fsm == null || !fsm.isActiveAndEnabled || step.Value <= 0f) return;
+                    float before = position.Value;
+                    if (Mathf.Abs(before - target) < .05f) return;
+                    // Re-enter one native step ending at the transmitted angle.
+                    // This updates the knob mesh and the stove simulation together.
+                    bool increase = target >= step.Value;
+                    position.Value = target + (increase ? -step.Value : step.Value);
+                    if (!SceneState.Enter(fsm, increase ? "Screw" : "Unscrew")) position.Value = before;
+                }, .1f);
+                return;
+            }
+        }
+
         private void Initialize()
         {
             _loading = false;
+            for (int i = 1; i <= 5; i++) BindWell(i);
+            BindDial("SAUNA/Sauna/Kiuas/ButtonPower", "Sauna/Power", "Rot");
+            BindDial("SAUNA/Sauna/Kiuas/ButtonTime", "Sauna/Timer", "Timer");
+            foreach (string knob in new[] { "Power1", "Power2", "Power3", "Power4" })
+                BindDial("KITCHEN/OvenStove/Knob" + knob, "Stove/" + knob, "Rot");
             // Find("Database") can also resolve to the house fuse panel.
             var group = GameObject.Find("Database/DatabaseMotor");
             if (group != null) Database(group.transform.parent.gameObject);
@@ -298,13 +393,17 @@ namespace MscMp.Client.Game
                 float change = now - b.Previous;
                 b.Previous = now;
                 if (!b.Seed && Mathf.Abs(now - v.Value) < b.Epsilon) continue;
-                int driver = _vehicles.Driver(v.Vehicle);
+                int driver = v.Vehicle == ServiceValue.World ? -1 : _vehicles.Driver(v.Vehicle);
                 bool passive = driver >= 0 ? driver != _net.PlayerId : !_net.IsClockAuthority;
                 // Only one physics simulation spends fuel or drains a leaking part.
                 // Keep refills and deliberate servicing by a second player possible.
                 bool drain = b.Fluid && change <= 0 && (driver >= 0 || change > -.02f ||
                     IsEmptyCoolant(b));
-                if (passive && (v.Simulated || drain))
+                // Only the clock authority refills septic tanks. Either
+                // player can lower the level using the pump.
+                bool refilling = v.Vehicle == ServiceValue.World && v.Key.StartsWith("Well/", StringComparison.Ordinal)
+                    && now > v.Value;
+                if (passive && (v.Simulated || drain || refilling))
                 {
                     b.Seed = false;
                     b.Write(v.Value);
