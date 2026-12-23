@@ -76,6 +76,28 @@ class Review
             Check(udpReceived, "Состояние игрока прошло через UDP сервера");
             GameAccess.Player = new GameObject();
             Call(mod, "GameLoad");
+            var chat = Field<MscMp.Client.Ui.ChatOverlay>(mod, "_chat");
+            void Press(KeyCode key)
+            {
+                Input.Pressed = key;
+                try { Call(mod, "Tick"); }
+                finally { Input.Pressed = null; }
+            }
+            Press(KeyCode.Return);
+            Check(!chat.Typing, "Enter оставляет чат закрытым для входа в режим вождения");
+            Press(KeyCode.KeypadEnter);
+            Check(!chat.Typing, "Num Enter не открывает чат");
+            Press(KeyCode.T);
+            Check(chat.Typing, "T открывает чат");
+            Press(KeyCode.Return);
+            Check(!chat.Typing && chat.Submissions == 1, "Enter отправляет сообщение в открытом чате");
+            Press(KeyCode.T);
+            Press(KeyCode.Escape);
+            Check(!chat.Typing && chat.Submissions == 1, "Esc закрывает чат без отправки");
+            Press(KeyCode.F4);
+            Press(KeyCode.T);
+            Check(!chat.Typing, "Ввод в меню подключения не открывает чат");
+            Press(KeyCode.F4);
             Check(passenger.GetOffer() == Boat, "Водитель уже в лодке при подключении, после загрузки предлагается место. Получено " + passenger.GetOffer());
             a.SendTcp(MsgType.ExitVehicle, w => w.WriteInt32(Boat));
             Await(() => vehicles.Driver(Boat) == -1, a, b);

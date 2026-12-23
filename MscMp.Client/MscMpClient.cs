@@ -48,7 +48,7 @@ namespace MscMp.Client
         private readonly MpMenu _menu = new MpMenu();
         private readonly ChatOverlay _chat = new ChatOverlay();
 
-        private KeyCode _chatKey = KeyCode.Return;
+        private KeyCode _chatKey = KeyCode.T;
         private KeyCode _passengerKey = KeyCode.F;
         private KeyCode _sleepKey = KeyCode.F5;
         private KeyCode _menuKey = KeyCode.F4;
@@ -276,7 +276,7 @@ namespace MscMp.Client
                 else if (Input.GetKeyDown(KeyCode.Return) || Input.GetKeyDown(KeyCode.KeypadEnter))
                     _chat.SubmitInput();
             }
-            else if (Input.GetKeyDown(_chatKey) && _gameLoaded && _conn.IsConnected)
+            else if (_gameLoaded && _conn.IsConnected && !_menu.Visible && Input.GetKeyDown(_chatKey))
             {
                 _chat.OpenInput();
             }
