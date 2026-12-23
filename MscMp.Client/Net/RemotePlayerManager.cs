@@ -56,6 +56,36 @@ namespace MscMp.Client.Game
             return _players.TryGetValue(id, out p) ? p.Name : null;
         }
 
+        // Called once per second while F8 is open, never in the render loop.
+        internal string DescribePeers()
+        {
+            var text = new System.Text.StringBuilder();
+            int rows = 0;
+            foreach (var p in _players.Values)
+            {
+                if (++rows > 7) break;
+                text.Append("\n").Append(p.Name).Append("   ");
+                if (p.Dead) { text.Append("погиб"); continue; }
+                if (p.Buffer.Count == 0) { text.Append("ждём координаты"); continue; }
+                var last = p.Buffer[p.Buffer.Count - 1];
+                float age = Time.time - last.Time;
+                if (age >= 1f)
+                {
+                    text.AppendFormat("нет новых координат {0:0.0} с", age);
+                    continue;
+                }
+                var pos = last.State.Position;
+                if (GameAccess.Player != null)
+                    text.AppendFormat("{0:0} м   ", Vector3.Distance(GameAccess.Player.transform.position,
+                        new Vector3(pos.X, pos.Y, pos.Z)));
+                bool passenger = (last.State.Flags & PlayerFlags.Sit) != 0;
+                int seat = passenger ? last.State.Seat - 1 : p.VehicleId;
+                if (seat >= 0) text.Append(passenger ? "пассажир " : "водитель ").Append((VehicleId)seat);
+                else text.Append((last.State.Flags & PlayerFlags.Crouch) != 0 ? "присел" : "пешком");
+            }
+            return text.ToString();
+        }
+
         public void RemovePlayer(int id)
         {
             RemotePlayer p;
@@ -90,7 +120,11 @@ namespace MscMp.Client.Game
                 int delta = (ushort)(state.Sequence - prev.State.Sequence);
                 if (delta > 1 && delta < 200) Missing += delta - 1;
                 float gap = Time.time - prev.Time;
-                if (gap > 1f) p.Buffer.Clear();
+                var a = prev.State.Position;
+                var b = state.Position;
+                float dx = b.X - a.X, dy = b.Y - a.Y, dz = b.Z - a.Z;
+                // Don't animate a respawn or teleport through walls.
+                if (gap > 1f || dx*dx + dy*dy + dz*dz > 25f*25f) p.Buffer.Clear();
                 else p.Delay += .08f * (Mathf.Min(.2f, .09f + Mathf.Abs(gap - 1f/15f)) - p.Delay);
             }
             Received++;
@@ -126,6 +160,14 @@ namespace MscMp.Client.Game
                 var snap = Sample(p.Buffer, Time.time - p.Delay);
                 if (!snap.HasValue) continue;
                 var s = snap.Value;
+                if (Time.time - p.Buffer[p.Buffer.Count - 1].Time > .6f)
+                {
+                    // Hold the last position on a stalled link without looping
+                    // walking, mid-air or wrench-turn animations indefinitely.
+                    s.Speed = 0;
+                    s.Flags &= ~PlayerFlags.Airborne;
+                    s.AnimationId &= 127;
+                }
                 if (p.Avatar != null && (p.Model != s.Model || p.Outfit != s.Outfit || p.Tint != s.Tint))
                     DestroyAvatar(p);
                 p.Model = s.Model; p.Outfit = s.Outfit; p.Tint = s.Tint;

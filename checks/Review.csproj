@@ -11,6 +11,7 @@
 
     <Compile Include="$(RepoRoot)/MscMp.Shared/Protocol/*.cs;$(RepoRoot)/MscMp.Shared/State/*.cs" />
     <Compile Include="$(RepoRoot)/MscMp.Server/*.cs" />
+    <Compile Include="$(RepoRoot)/MscMp.Client/Net/LocalServer.cs" />
     <Compile Include="$(RepoRoot)/MscMp.Client/Ui/ChatOverlay.cs" />
     <Compile Include="$(RepoRoot)/MscMp.Client/MscMpClient.cs;$(RepoRoot)/MscMp.Client/Save/*.cs" />
     <Compile Include="$(RepoRoot)/MscMp.Client/Net/MpConnection.cs;$(RepoRoot)/MscMp.Client/Net/RemotePlayerManager.cs" />

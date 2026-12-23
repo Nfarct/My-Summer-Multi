@@ -18,7 +18,7 @@ namespace MscMp.Client
         public override string ID => "MscMpClient";
         public override string Name => "My Summer Multi";
         public override string Author => "MysumerMulti";
-        public override string Version => "0.4.0";
+        public override string Version => "0.4.1";
         public override string Description =>
             "Мультиплеер через выделенный сервер: 2 сатсумы, раздельные кошельки/виталсы, пассажирские места.";
 
@@ -237,8 +237,18 @@ namespace MscMp.Client
 
         // ---------- per-frame ----------
 
+        private void ResetStats()
+        {
+            _frames = 0;
+            _period = 0;
+            _stats = null;
+            _lastTx = _conn.Sent;
+            _lastRx = _conn.Received;
+        }
+
         private void ResetSession(string reason)
         {
+            ResetStats();
             _worldSetupDone = false;
             _passenger.Exit();
             _vehicles.Reset();
@@ -269,6 +279,8 @@ namespace MscMp.Client
             if (_menu.DisconnectOnNextFrame)
             {
                 _menu.DisconnectOnNextFrame = false;
+                if (_conn.IsConnected && _lastDrivenVehicle >= 0)
+                    _vehicles.NotifyExit(_lastDrivenVehicle);
                 _conn.Disconnect();
                 ResetSession("не подключено");
             }
@@ -283,7 +295,7 @@ namespace MscMp.Client
                 try
                 {
                     _menu.Local.Start(ModLoader.GetModAssetsFolder(this),
-                        Path.Combine(Application.persistentDataPath, "MscMpServer"), _menu.Password);
+                        Path.Combine(Application.persistentDataPath, "MscMpServer"), _menu.Password, _menu.SharedCar);
                 }
                 catch (Exception e) { _status = "Ошибка запуска: " + e.Message; }
             }
@@ -297,7 +309,11 @@ namespace MscMp.Client
             }
 
             if (_menu.Changed) { _menu.Changed=false; SaveConfig(); }
-            if (Input.GetKeyDown(KeyCode.F8)) _debug = !_debug;
+            if (Input.GetKeyDown(KeyCode.F8))
+            {
+                _debug = !_debug;
+                ResetStats();
+            }
             if (Input.GetKeyDown(_menuKey)) _menu.Visible = !_menu.Visible;
             if (_chat.Typing)
                 _chat.PollInput();
@@ -377,6 +393,7 @@ namespace MscMp.Client
                         _frames/_period, _conn.PingMs, _conn.JitterMs, _remotes.Missing, _remotes.Received,
                         _conn.Pending, _conn.Dropped, (tx-_lastTx)/_period, (rx-_lastRx)/_period,
                         _items.Count, _scene.Count, _remotes.Count+1);
+                    _stats += (_conn.UdpHealthy ? "   UDP OK" : "   UDP без ответа") + _remotes.DescribePeers();
                     _lastTx=tx; _lastRx=rx; _frames=0; _period=0;
                 }
             }
@@ -513,6 +530,7 @@ namespace MscMp.Client
             switch (type)
             {
                 case MsgType.Welcome:
+                    ResetStats();
                     _status = "онлайн";
                     // Welcome уже разобран в MpConnection; здесь догружаем мир
                     LogLine(string.Format("Добро пожаловать! id={0} slot={1}", _conn.PlayerId, _conn.Slot));
@@ -634,7 +652,15 @@ namespace MscMp.Client
                 {
                     int vehicleId = r.ReadInt32();
                     int driver = r.ReadInt32();
-                    if (_vehicles.Driver(vehicleId) == driver) SetDriver(vehicleId, -1);
+                    if (_vehicles.Driver(vehicleId) == driver)
+                    {
+                        SetDriver(vehicleId, -1);
+                        if (driver != _conn.PlayerId && (r.Remaining == 60 || r.Remaining == 69))
+                        {
+                            var parked = VehicleNetState.Deserialize(r);
+                            if (parked.Vehicle == vehicleId) _vehicles.Park(parked);
+                        }
+                    }
                     break;
                 }
 
@@ -743,7 +769,8 @@ namespace MscMp.Client
             {
                 MpMenu.DrawStatus(new Rect(10, 10, 560, 24),
                     _status + (_passenger.IsPassenger ? " | пассажир" : ""));
-                if (_debug) MpMenu.DrawStatus(new Rect(10, 40, 660, 54), _stats ?? "...");
+                if (_debug && _conn.IsConnected)
+                    MpMenu.DrawStatus(new Rect(10, 40, 720, 52 + Math.Min(7, _remotes.Count) * 20), _stats ?? "...");
                 _chat.Draw();
 
                 int offer = _passenger.GetOffer();
@@ -791,6 +818,7 @@ namespace MscMp.Client
                         case "tcp": _menu.TcpPort = v; break;
                         case "udp": _menu.UdpPort = v; break;
                         case "name": _menu.PlayerName = v; break;
+                        case "sharedCar": _menu.SharedCar = v == "1"; break;
                         case "model": _menu.Model = Choice(v,6); break;
                         case "outfit": _menu.Outfit = Choice(v,3); break;
                         case "pants": _menu.Pants = Choice(v,6); break;
@@ -825,6 +853,7 @@ namespace MscMp.Client
                     "tcp=" + _menu.TcpPort,
                     "udp=" + _menu.UdpPort,
                     "name=" + _menu.PlayerName,
+                    "sharedCar=" + (_menu.SharedCar ? "1" : "0"),
                     "model=" + _menu.Model,
                     "outfit=" + _menu.Outfit,
                     "tint=" + _menu.Tint,

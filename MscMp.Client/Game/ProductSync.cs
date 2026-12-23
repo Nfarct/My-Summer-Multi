@@ -215,6 +215,17 @@ namespace MscMp.Client.Game
                 foreach (var msg in _pending.Values) Apply(msg);
                 _pending.Clear();
             }
+            // Tick only starts after the initial SaveEnd. TCP replay precedes it.
+            // Anything still detached was consumed while this client was away.
+            if (_detached.Count != 0)
+            {
+                foreach (var entry in _detached)
+                {
+                    if (entry.Value != null) UnityEngine.Object.Destroy(entry.Value);
+                    _items.Forget(entry.Key);
+                }
+                _detached.Clear();
+            }
             foreach (var src in _sources.Values) Observe(src);
             if (Time.time < _next) return;
             _next = Time.time + .1f;

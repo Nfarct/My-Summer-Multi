@@ -32,6 +32,11 @@ namespace MscMp.Client.Net
 
         public int Pending { get { lock (_events) return _events.Count; } }
         public int Dropped { get; private set; }
+        private DateTime _lastUdp;
+        public bool UdpHealthy
+        {
+            get { return IsConnected && (DateTime.UtcNow - _lastUdp).TotalSeconds < 6; }
+        }
         public int PingMs { get; private set; }
         public int JitterMs { get; private set; }
         public WeatherState Weather { get; private set; }
@@ -192,6 +197,7 @@ namespace MscMp.Client.Net
             _playerId = -1;
             _token = 0;
             Weather = null;
+            _lastUdp = DateTime.MinValue;
             ServerDay = PingMs = JitterMs = Dropped = 0;
             Interlocked.Exchange(ref _tx, 0);
             Interlocked.Exchange(ref _rx, 0);
@@ -353,11 +359,14 @@ namespace MscMp.Client.Net
                 {
                     byte[] data = udp.Receive(ref ep);
                     Interlocked.Add(ref _rx, data.Length);
-                    if (data.Length < 6) continue;
+                    if (data.Length < 5) continue;
                     var type = (MsgType)data[4];
+                    if (data.Length == 5 && type != MsgType.UdpBind) continue;
                     Post(() =>
                     {
                         if (_udp != udp) return;
+                        _lastUdp = DateTime.UtcNow;
+                        if (type == MsgType.UdpBind) return;
                         using (var r = new PacketReader(data, 5, data.Length - 5))
                             Dispatch(type, r);
                     });

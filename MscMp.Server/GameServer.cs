@@ -24,8 +24,15 @@ namespace MscMp.Server
         private readonly Dictionary<string, (MsgType Type, byte[] Body)> _settled =
             new Dictionary<string, (MsgType, byte[])>();
         private const int MaxSettledItems = 2048;
+        // Session-only: on a server restart the native world save takes priority.
+        private readonly Dictionary<int, VehicleNetState> _parked = new Dictionary<int, VehicleNetState>();
         private readonly Dictionary<string,byte[]> _doors = new Dictionary<string,byte[]>();
         private readonly Dictionary<string,ProductState> _products = new Dictionary<string,ProductState>();
+
+        // A late condition update from another client must not recreate a bag
+        // or food after consumption. Keep only the recent IDs for this session.
+        private readonly HashSet<string> _consumed = new HashSet<string>();
+        private readonly Queue<string> _consumptionOrder = new Queue<string>();
 
         private readonly Dictionary<string,int> _stock = new Dictionary<string,int>();
         private byte[] StockPayload(string key)
@@ -73,10 +80,15 @@ namespace MscMp.Server
                 {
                     if (!known) return;
                     _products.Remove(item.Key);
+                    _world.ReleaseItem(item.Key, player.Id);
+                    _consumed.Add(item.Key);
+                    _consumptionOrder.Enqueue(item.Key);
+                    if (_consumptionOrder.Count > 4096) _consumed.Remove(_consumptionOrder.Dequeue());
                     _settled.Remove(item.Key);
                 }
                 else
                 {
+                    if (_consumed.Contains(item.Key)) return;
                     if (known && previous.Kind != item.Kind || !known && _products.Count >= 1024) return;
                     _products[item.Key] = item;
                 }
@@ -218,8 +230,8 @@ namespace MscMp.Server
                     case MsgType.SleepRequest: OnSleepRequest(session); break;
                     case MsgType.Death: OnDeath(session, r); break;
                     case MsgType.Respawn: OnRespawn(session); break;
-                    case MsgType.EnterVehicle: OnEnterVehicle(session, r); break;
-                    case MsgType.ExitVehicle: OnExitVehicle(session, r); break;
+                    case MsgType.EnterVehicle: lock (_itemGate) OnEnterVehicle(session, r); break;
+                    case MsgType.ExitVehicle: lock (_itemGate) OnExitVehicle(session, r); break;
                     case MsgType.ItemClaim: lock (_itemGate) OnItemClaim(session, r); break;
                     case MsgType.ItemRelease: lock (_itemGate) OnItemRelease(session, r); break;
                     case MsgType.ItemTransform: lock (_itemGate) OnItemTransform(session, r); break;
@@ -306,13 +318,18 @@ namespace MscMp.Server
                 }
             }
 
-            // Кто чем владеет (копия под блокировкой WorldState)
-            foreach (var kv in _world.SnapshotVehicleOwners())
-                session.Send((byte)MsgType.VehicleOwnership, VehicleOwnerPayload(kv.Key, kv.Value));
-
-            // Keep the replay ordered with concurrent claims, releases and mounts.
+            // Order the initial snapshot with live ownership, parking and item events.
             lock (_itemGate)
             {
+                foreach (var kv in _world.SnapshotVehicleOwners())
+                    session.Send((byte)MsgType.VehicleOwnership, VehicleOwnerPayload(kv.Key, kv.Value));
+                foreach (var kv in _parked)
+                {
+                    using var parked = new PacketWriter();
+                    parked.WriteInt32(kv.Key).WriteInt32(-1);
+                    kv.Value.WriteTo(parked);
+                    session.Send((byte)MsgType.ExitVehicle, parked.ToRawArray());
+                }
                 foreach (string key in _stock.Keys) session.Send((byte)MsgType.Stock,StockPayload(key));
                 foreach (var state in _doors.Values)
                     session.Send((byte)MsgType.Interaction, state);
@@ -710,6 +727,7 @@ namespace MscMp.Server
 
             int owner;
             bool ok = _world.TrySetVehicleOwner(vehicleId, player.Id, seat, out owner);
+            if (ok && seat == SeatKind.Driver) _parked.Remove(vehicleId);
             using (var w = new PacketWriter())
             {
                 w.WriteInt32(vehicleId);
@@ -732,6 +750,16 @@ namespace MscMp.Server
             {
                 w.WriteInt32(vehicleId);
                 w.WriteInt32(player.Id);
+                if (r.Remaining == 60 || r.Remaining == 69)
+                {
+                    var state = VehicleNetState.Deserialize(r);
+                    if (state.Vehicle == vehicleId && ValidVehicle(state) &&
+                        NearlyStopped(state.Velocity) && NearlyStopped(state.AngularVelocity))
+                    {
+                        _parked[vehicleId] = state;
+                        state.WriteTo(w);
+                    }
+                }
                 Broadcast((byte)MsgType.ExitVehicle, w.ToRawArray(), -1);
             }
         }
@@ -741,7 +769,7 @@ namespace MscMp.Server
             var player = PlayerOf(session);
             if (player == null) return;
             string key = r.ReadString();
-            bool ok = key.Length <= 512 && _world.TryClaimItem(key, player.Id);
+            bool ok = key.Length <= 512 && !_consumed.Contains(key) && _world.TryClaimItem(key, player.Id);
             using (var w = new PacketWriter())
             {
                 w.WriteString(key);
@@ -762,6 +790,13 @@ namespace MscMp.Server
             }
         }
 
+        private static bool ReadPose(PacketReader r, out NetVector3 p, out NetQuaternion q)
+        {
+            p = new NetVector3(r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+            q = new NetQuaternion(r.ReadSingle(), r.ReadSingle(), r.ReadSingle(), r.ReadSingle());
+            return ValidPosition(p) && InteractionState.Valid(q);
+        }
+
         private void OnItemRelease(ClientSession session, PacketReader r)
         {
             var player = PlayerOf(session);
@@ -771,13 +806,14 @@ namespace MscMp.Server
             using (var w = new PacketWriter())
             {
                 w.WriteString(key);
-                bool hasPose = r.Remaining == 28;
-                if (hasPose)
+                // Always release the holder. A bad final pose must not poison
+                // the physics simulation or supersede the last good snapshot.
+                bool hasPose = false;
+                if (r.Remaining == 28 && ReadPose(r, out var p, out var q))
                 {
-                    var pose = new float[7];
-                    for (int i = 0; i < pose.Length; i++)
-                        hasPose &= float.IsFinite(pose[i] = r.ReadSingle());
-                    if (hasPose) foreach (var value in pose) w.WriteSingle(value);
+                    w.WriteSingle(p.X).WriteSingle(p.Y).WriteSingle(p.Z);
+                    w.WriteSingle(q.X).WriteSingle(q.Y).WriteSingle(q.Z).WriteSingle(q.W);
+                    hasPose = true;
                 }
                 var body = w.ToRawArray();
                 // An installed part releases ownership without sending a pose.
@@ -797,8 +833,7 @@ namespace MscMp.Server
             {
                 var key = kr.ReadString();
                 if (!_world.IsItemHolder(key, player.Id) || kr.Remaining < 28) return;
-                for (int i = 0; i < 7; i++)
-                    if (!float.IsFinite(kr.ReadSingle())) return;
+                if (!ReadPose(kr, out _, out _)) return;
                 if (kr.Remaining > 0)
                 {
                     if (kr.Remaining < 3 || kr.ReadByte() != 1 || kr.ReadByte() > 2) return;
@@ -839,6 +874,10 @@ namespace MscMp.Server
 
         // ==================== UDP ====================
 
+        // An empty reply lets a solo player verify both UDP directions.
+        // No token or endpoint is returned. Older v4 clients ignore 5-byte frames.
+        private static readonly byte[] BindAck = { 0, 0, 0, 0, (byte)MsgType.UdpBind };
+
         private void UdpLoop()
         {
             var ep = new IPEndPoint(IPAddress.Any, 0);
@@ -856,8 +895,12 @@ namespace MscMp.Server
                         var player = _world.FindByToken(token);
                         if (player != null)
                         {
-                            player.UdpEndPoint = ep;
-                            Log.Info(string.Format("UDP привязан для игрока {0} ({1}).", player.Id, ep));
+                            if (!ep.Equals(player.UdpEndPoint))
+                            {
+                                player.UdpEndPoint = ep;
+                                Log.Info(string.Format("UDP привязан для игрока {0} ({1}).", player.Id, ep));
+                            }
+                            _udp.Send(BindAck, BindAck.Length, ep);
                         }
                         continue;
                     }
@@ -884,9 +927,7 @@ namespace MscMp.Server
                             using (var vr = new PacketReader(data, 5, data.Length - 5))
                             {
                                 var s = VehicleNetState.Deserialize(vr);
-                                if (ValidPosition(s.Position) && InteractionState.Valid(s.Rotation) &&
-                                    ValidPosition(s.Velocity) && ValidPosition(s.AngularVelocity) &&
-                                    float.IsFinite(s.Fuel) && Math.Abs(s.Steering)<=1 && s.Rpm>=0 && s.Rpm<=30000)
+                                if (ValidVehicle(s))
                                     RelayUdp(owner,type,data);
                             }
                             break;
@@ -915,6 +956,13 @@ namespace MscMp.Server
                 }
             }
         }
+
+        private static bool NearlyStopped(NetVector3 v) => v.X*v.X + v.Y*v.Y + v.Z*v.Z < .25f;
+
+        private static bool ValidVehicle(VehicleNetState s) =>
+            ValidPosition(s.Position) && InteractionState.Valid(s.Rotation) &&
+            ValidPosition(s.Velocity) && ValidPosition(s.AngularVelocity) &&
+            float.IsFinite(s.Fuel) && Math.Abs(s.Steering) <= 1 && s.Rpm >= 0 && s.Rpm <= 30000;
 
         private static bool ValidPosition(NetVector3 p) =>
             Math.Abs(p.X) < 10000 && Math.Abs(p.Y) < 10000 && Math.Abs(p.Z) < 10000;
@@ -966,8 +1014,10 @@ namespace MscMp.Server
                 Broadcast((byte)MsgType.PlayerLeft, w.ToRawArray(), -1);
             }
             // Освобождённую технику и предметы — всем, иначе у них машина «застывает» на месте.
-            foreach (int vid in released.Vehicles)
-                Broadcast((byte)MsgType.VehicleOwnership, VehicleOwnerPayload(vid, -1), -1);
+            lock (_itemGate)
+                foreach (int vid in released.Vehicles)
+                    if (_world.GetVehicleOwner(vid) < 0)
+                        Broadcast((byte)MsgType.VehicleOwnership, VehicleOwnerPayload(vid, -1), -1);
             lock (_itemGate)
                 foreach (string key in released.Items)
                     if (!_world.HasItemHolder(key))

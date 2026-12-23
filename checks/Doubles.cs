@@ -164,13 +164,13 @@ namespace MscMp.Client.Ui
     public class DummyHost
     {
         public bool Active;
-        public void Start(string x, string y, string z) { }
+        public void Start(string x, string y, string z, bool sharedCar) { }
         public void Stop() { }
         public bool Poll() => false;
     }
     public class MpMenu
     {
-        public bool DisconnectOnNextFrame, ConnectOnNextFrame, StopHost, StartHost, PortholeMode, Connected, Connecting, Visible;
+        public bool DisconnectOnNextFrame, ConnectOnNextFrame, StopHost, StartHost, SharedCar, PortholeMode, Connected, Connecting, Visible;
         public void Preview(bool game,int id) {} public int Model, Outfit, Tint, Pants, Shoes; public bool Changed;
         public string Host, PlayerName, TcpPort, UdpPort, GuestTcp, GuestUdp, Password, Status;
         public DummyHost Local = new();
@@ -215,6 +215,15 @@ namespace MscMp.Client.Game
         internal void Apply(MscMp.Shared.WeatherState s) {}
     }
     internal static class ChatMovement { internal static void Set(bool typing) {} }
+    internal static class VehiclePlacement
+    {
+        internal static void Move(Rigidbody body, Vector3 position, Quaternion rotation)
+        {
+            body.position = position;
+            body.rotation = rotation;
+            body.velocity = body.angularVelocity = Vector3.zero;
+        }
+    }
     internal class VehicleControls
     {
         public void Capture(ref MscMp.Shared.VehicleNetState s) {}

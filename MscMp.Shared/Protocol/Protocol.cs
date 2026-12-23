@@ -41,7 +41,7 @@ namespace MscMp.Shared
 
         // ---- TCP: техника и предметы ----
         EnterVehicle = 40,  // C->S: vehicleId, место (водитель/пассажир); S->C: relay
-        ExitVehicle = 41,   // C->S: vehicleId
+        ExitVehicle = 41,   // vehicleId, S->C driverId (-1 for replay), optional stopped VehicleNetState
         VehicleOwnership = 42, // S->C: кто владеет состоянием техники
         ItemClaim = 43,     // C->S: itemId — я держу/передвигаю
         ItemRelease = 44,   // C->S: itemId, поза

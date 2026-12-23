@@ -20,6 +20,7 @@ namespace MscMp.Client.Ui
         public bool StartHost;
         public bool StopHost;
         public bool PortholeMode;
+        public bool SharedCar;
         public string GuestTcp = "17877";
         public string GuestUdp = "17878";
         internal readonly Net.LocalServer Local = new Net.LocalServer();
@@ -86,7 +87,12 @@ namespace MscMp.Client.Ui
                     GUI.enabled = !Local.Stopping;
                     if (GUILayout.Button("Остановить домашний сервер")) StopHost = true;
                 }
-                else if (GUILayout.Button("Запустить сервер на моём ПК")) StartHost = true;
+                else
+                {
+                    bool shared = GUILayout.Toggle(SharedCar, "Одна общая Satsuma (отдельный мир)");
+                    if (shared != SharedCar) { SharedCar = shared; Changed = true; }
+                    if (GUILayout.Button("Запустить сервер на моём ПК")) StartHost = true;
+                }
                 GUILayout.Label(Local.Status ?? "");
                 if (Local.Active && !Local.Stopping) GUILayout.TextField(Local.Lobby ?? "");
                 GUI.enabled = !Local.Starting && !Local.Stopping;

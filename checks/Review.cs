@@ -50,6 +50,7 @@ partial class Review
         var players = new RemotePlayerManager();
         UnityEngine.Object.LastSource = null;
         players.AddPlayer(10, "Other");
+        Check(players.DescribePeers().Contains("ждём координаты"), "F8 отличает загружающегося игрока от игрока рядом");
         players.Update(0.1f);
         Check(UnityEngine.Object.LastSource == null, "Аватар ждёт первого пакета с координатами");
         var state = PlayerNetState.Create();
@@ -63,9 +64,24 @@ partial class Review
         players.NotifyEnterVehicle(10, Boat);
         players.Update(0.1f);
         Check(root.activeSelf, "Водитель остаётся виден в транспорте");
+        Check(players.DescribePeers().Contains("водитель Boat"), "F8 показывает водителя лодки");
         players.NotifyExitVehicle(10, Boat);
         players.Update(0.1f);
         Check(root.activeSelf, "После выхода из транспорта игрок снова виден");
+        float now = Time.time;
+        Time.time += 2;
+        Check(players.DescribePeers().Contains("нет новых координат"), "F8 предупреждает об остановке сетевых координат");
+        state.Sequence++;
+        state.Position = new NetVector3(10, 0, 7);
+        players.HandleState(10, state);
+        Time.time += .08f;
+        state.Sequence++;
+        state.Position = new NetVector3(500, 0, 7);
+        players.HandleState(10, state);
+        players.Update(.08f);
+        Check(root.transform.position.x == 500 && !players.DescribePeers().Contains("нет новых координат"),
+            "После телепорта нет перелёта аватара через карту, координаты восстановились");
+        Time.time = now;
         players.RemovePlayer(10);
         Check(!root.activeSelf && players.Count == 0, "После выхода с сервера аватар исчезает");
         GameObject.scene.Remove("HUMANS");

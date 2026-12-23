@@ -51,6 +51,8 @@ partial class Review
         guest.OnMessage += Observe;
         try
         {
+            Await(() => host.UdpHealthy && guest.UdpHealthy, host, guest);
+            Check(host.UdpHealthy && guest.UdpHealthy, "UDP подтверждается без движения персонажей");
             host.SendTcp(MsgType.Interaction, w => { door.Write(w); w.WriteInt32(guest.PlayerId); });
             door.Open = false;
             guest.SendTcp(MsgType.Interaction, door.Write);
@@ -78,6 +80,7 @@ partial class Review
             host.SendUdp(MsgType.UdpVehicleState, w => w.WriteRaw(state.SerializePayload()));
             Await(() => vehicle, host, guest);
             Check(vehicle, "Передача оборотов, передачи и руля через UDP");
+            CheckParking(tcp, udp, host, guest, world);
             var duplicate = new MpConnection();
             try
             {
@@ -108,12 +111,55 @@ partial class Review
             }
             finally { late.Disconnect(); }
             Await(() => world.PlayerCount == 2, host, guest);
+            host.SendTcp(MsgType.ItemClaim, w => w.WriteString(bag.Key));
+            Await(() => world.IsItemHolder(bag.Key, host.PlayerId), host, guest);
             bag.Kind = "";
             host.SendTcp(MsgType.Product, bag.Write);
             Await(() => delivered == 2, host, guest);
             Check(!Field<Dictionary<string, ProductState>>(Field<GameServer>(world.GetPlayer(host.PlayerId).Session, "_server"), "_products").ContainsKey(bag.Key),
                 "Распакованный пакет исключён из начального снимка");
-            bag.Kind = "Milk"; bag.Key = "mp/" + Guid.NewGuid().ToString("N");
+            Check(!world.HasItemHolder(bag.Key), "Удаление покупки освобождает захват даже без отдельного ItemRelease");
+            bag.Kind = "ShoppingBag";
+            guest.SendTcp(MsgType.Product, bag.Write);
+            string consumedKey = bag.Key;
+            bool? reclaimed = null;
+            void Confirm(MsgType kind, PacketReader packet)
+            {
+                if (kind == MsgType.ItemClaim && packet.ReadString() == consumedKey) reclaimed = packet.ReadBool();
+            }
+            guest.OnMessage += Confirm;
+            guest.SendTcp(MsgType.ItemClaim, w => w.WriteString(consumedKey));
+            Await(() => reclaimed.HasValue, host, guest);
+            guest.OnMessage -= Confirm;
+            var server = Field<GameServer>(world.GetPlayer(host.PlayerId).Session, "_server");
+            Check(reclaimed == false && !Field<Dictionary<string, ProductState>>(server, "_products").ContainsKey(consumedKey),
+                "Запоздалый пакет не воскрешает распакованную покупку");
+            const string badKey = "test/badPose";
+            int releasedBytes = -1;
+            bool badTransform = false;
+            void ObserveBad(MsgType kind, PacketReader reader)
+            {
+                if (kind == MsgType.ItemRelease && reader.ReadString() == badKey) releasedBytes = reader.Remaining;
+                if (kind == MsgType.ItemTransform && reader.ReadString() == badKey) badTransform = true;
+            }
+            guest.OnMessage += ObserveBad;
+            host.SendTcp(MsgType.ItemClaim, w => w.WriteString(badKey));
+            host.SendTcp(MsgType.ItemTransform, w =>
+            {
+                w.WriteString(badKey);
+                for (int i = 0; i < 7; i++) w.WriteSingle(0);
+            });
+            host.SendTcp(MsgType.ItemRelease, w =>
+            {
+                w.WriteString(badKey).WriteSingle(1e30f);
+                for (int i = 0; i < 6; i++) w.WriteSingle(i == 5 ? 1 : 0);
+            });
+            Await(() => releasedBytes >= 0, host, guest);
+            guest.OnMessage -= ObserveBad;
+            Check(!badTransform && releasedBytes == 0 && !world.HasItemHolder(badKey),
+                "Некорректный поворот и координаты не переданы, предмет освобождён");
+            bag.Kind = "Milk";
+            bag.Key = "mp/" + Guid.NewGuid().ToString("N");
             host.SendTcp(MsgType.Product, bag.Write);
             Await(() => delivered == 3, host, guest);
             var menu = new MscMpClient();
@@ -136,10 +182,89 @@ partial class Review
         finally { host.OnMessage -= Echo; guest.OnMessage -= Observe; }
     }
 
+    static void CheckParking(int tcp, int udp, MpConnection host, MpConnection guest, WorldState world)
+    {
+        var sender = new VehicleSync(host);
+        var boat = VehicleRegistry.Body;
+        var old = boat.position;
+        boat.position = new Vector3(14, 0, 7);
+        boat.rotation = new Quaternion(0, 0, 0, 1);
+        sender.HandleOwnership(Boat, host.PlayerId);
+        sender.NotifyExit(Boat);
+        Await(() => world.GetVehicleOwner(Boat) == -1, host, guest);
+        var late = new MscMpClient();
+        Call(late, "InitComponents");
+        var conn = Field<MpConnection>(late, "_conn");
+        var vehicles = Field<VehicleSync>(late, "_vehicles");
+        try
+        {
+            conn.Connect("127.0.0.1", tcp, udp, "Marina", "");
+            Await(() => conn.IsConnected && !Field<bool>(late, "_pendingSaveRequest"), host, guest, conn);
+            boat.position = Vector3.zero;
+            Call(late, "GameLoad");
+            vehicles.Update(.1f);
+            Check(boat.position.x == 14 && vehicles.Driver(Boat) == -1,
+                "Поздний вход получает положение припаркованной лодки без водителя");
+            boat.position = old;
+            vehicles.Update(.1f);
+            Check(boat.position.x == old.x, "После парковки лодку можно сдвинуть снова");
+            host.SendTcp(MsgType.EnterVehicle, w => w.WriteInt32(Boat).WriteByte((byte)SeatKind.Driver));
+            Await(() => vehicles.Driver(Boat) == host.PlayerId, host, guest, conn);
+            var forged = new VehicleNetState { Vehicle = Boat, Rotation = NetQuaternion.Identity, Position = new NetVector3(77, 0, 0) };
+            guest.SendTcp(MsgType.ExitVehicle, w => forged.WriteTo(w.WriteInt32(Boat)));
+            bool answered = false;
+            void Confirm(MsgType kind, PacketReader reader)
+            {
+                if (kind == MsgType.ItemClaim && reader.ReadString() == "parking/order") answered = true;
+            }
+            guest.OnMessage += Confirm;
+            guest.SendTcp(MsgType.ItemClaim, w => w.WriteString("parking/order"));
+            Await(() => answered, host, guest, conn);
+            guest.OnMessage -= Confirm;
+            guest.SendTcp(MsgType.ItemRelease, w => w.WriteString("parking/order"));
+            Check(world.GetVehicleOwner(Boat) == host.PlayerId, "Чужой игрок не может припарковать лодку водителя");
+            forged.Velocity = new NetVector3(3, 0, 0);
+            host.SendTcp(MsgType.ExitVehicle, w => forged.WriteTo(w.WriteInt32(Boat)));
+            Await(() => vehicles.Driver(Boat) < 0, host, guest, conn);
+            vehicles.Update(.1f);
+            Check(boat.position.x == old.x, "На ходу парковочная позиция не применяется");
+            var server = Field<GameServer>(world.GetPlayer(host.PlayerId).Session, "_server");
+            Check(!Field<Dictionary<int, VehicleNetState>>(server, "_parked").ContainsKey(Boat),
+                "Повторная поездка отменяет прежнюю парковку");
+            host.SendTcp(MsgType.EnterVehicle, w => w.WriteInt32(Boat).WriteByte((byte)SeatKind.Driver));
+            Await(() => vehicles.Driver(Boat) == host.PlayerId, host, guest, conn);
+        }
+        finally { conn.Disconnect(); }
+        Await(() => world.PlayerCount == 2, host, guest);
+    }
+
     // Deterministic virtual-time replay, independent of OS timer granularity.
     // These are receiver tests, not latency measurements of a real network.
     static void CheckNetworkMatrix(MpConnection conn)
     {
+        var single = LocalServer.LaunchOptions("server", "qa", "", true);
+        var dual = LocalServer.LaunchOptions("server", "qa", "", false);
+        Check(single.Arguments.Contains("--shared-car") && !dual.Arguments.Contains("--shared-car") &&
+            single.EnvironmentVariables["MSCMP_WORLD"] == "world-shared" &&
+            dual.EnvironmentVariables["MSCMP_WORLD"] == "world", "Домашние режимы используют разные миры и профили");
+        float oldTime = Time.time;
+        var stream = new RemoteVehicleState { VehicleId = Boat };
+        var boat = new VehicleNetState
+        {
+            Vehicle = Boat, Rotation = NetQuaternion.Identity, Flags = VehicleFlags.Anchored,
+            Velocity = new NetVector3(10, 0, 0), Position = new NetVector3(33, 0, 0)
+        };
+        Time.time = 10;
+        stream.Push(boat);
+        Time.time += .1f;
+        boat.Sequence++;
+        stream.Push(boat);
+        Check(stream.Sample(Time.time + .2f)?.Position.X == 33, "Лодка на якоре не продвигается по старой скорости");
+        Time.time += 2;
+        boat.Sequence++;
+        stream.Push(boat);
+        Check(!stream.Sample(Time.time).HasValue, "После обрыва не смешиваются старые и новые позиции транспорта");
+        Time.time = oldTime;
         var sample = PlayerNetState.Create();
         sample.Flags = PlayerFlags.Crouch | PlayerFlags.Low | PlayerFlags.Smoking;
         sample.Model = 6; sample.Outfit = 11; sample.Tint = 18; sample.Look = 65;
