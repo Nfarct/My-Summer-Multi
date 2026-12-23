@@ -148,6 +148,7 @@ namespace MscMp.Shared
         Anchored = 1 << 2,   // лодка: якорь
         Lights = 1 << 3,
         Reversed = 1 << 4,
+        Starter = 1 << 5,
     }
 
     /// <summary>Состояние техники, летает по UDP (владелец -> сервер -> остальные).</summary>

@@ -18,7 +18,7 @@ namespace MscMp.Client
         public override string ID => "MscMpClient";
         public override string Name => "My Summer Multi";
         public override string Author => "MysumerMulti";
-        public override string Version => "0.4.1";
+        public override string Version => "0.4.2";
         public override string Description =>
             "Мультиплеер через выделенный сервер: 2 сатсумы, раздельные кошельки/виталсы, пассажирские места.";
 
@@ -44,6 +44,7 @@ namespace MscMp.Client
         private ItemSync _items;
         private SceneSync _scene;
         private ProductSync _products;
+        private ServiceSync _service;
         private NpcSync _npcs;
         private readonly SaveTransfer _saveTransfer = new SaveTransfer();
 
@@ -158,6 +159,7 @@ namespace MscMp.Client
                 _items.RegisterScene();
                 _scene.Scan();
                 _products.Scan();
+                _service.Scan();
             }
             catch (Exception e)
             {
@@ -215,6 +217,7 @@ namespace MscMp.Client
             _items = new ItemSync(_conn);
             _scene = new SceneSync(_conn);
             _products = new ProductSync(_conn, _items);
+            _service = new ServiceSync(_conn, _vehicles);
             _npcs = new NpcSync(_conn);
             _passenger = new PassengerController(_vehicles);
 
@@ -256,6 +259,7 @@ namespace MscMp.Client
             _clock.Reset();
             _scene.Reset();
             _products.Reset();
+            _service.Reset();
             _items.Reset();
             _npcs.Reset();
             _wallet.Reset();
@@ -367,6 +371,7 @@ namespace MscMp.Client
             _vitals.Update(dt);
             _clock.Update(dt);
             _vehicles.Update(dt);
+            _service.Update(dt);
             _passenger.Update();
             _remotes.Update(dt);
             _scene.Update(dt);
@@ -669,6 +674,10 @@ namespace MscMp.Client
                     break;
 
                 case MsgType.Interaction: _scene.Receive(r); break;
+                case MsgType.Service:
+                case MsgType.BodyPatch:
+                case MsgType.Tow:
+                case MsgType.UdpTowed: _service.Receive(type, r); break;
                 case MsgType.Stock: _products.Store.Receive(r); break;
                 case MsgType.Product: _products.Receive(r); break;
                 case MsgType.ItemClaim:

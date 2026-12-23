@@ -163,6 +163,19 @@ namespace MscMp.Client.Game
             }
         }
 
+        internal void SendTowed(int id)
+        {
+            var body = VehicleRegistry.GetRigidbody(id);
+            if (body != null && Driver(id) < 0 && LocalVehicleId != id)
+                _conn.SendUdp(MsgType.UdpTowed, Capture(id, body).WriteTo);
+        }
+
+        internal void ApplyTowed(RemoteVehicleState state)
+        {
+            if (Driver(state.VehicleId) < 0 && LocalVehicleId != state.VehicleId)
+                ApplyInterpolated(state.VehicleId, state);
+        }
+
         private void SendVehicleState(int vehicleId)
         {
             var rb = VehicleRegistry.GetRigidbody(vehicleId);
@@ -268,8 +281,8 @@ namespace MscMp.Client.Game
         public void Push(VehicleNetState s)
         {
             // UDP может переставить пакеты: старые (по 16-битному seq с переполнением) отбрасываем.
+            if (IsStale(UnityEngine.Time.time, .5f)) Clear();
             if (_haveSeq && (short)(s.Sequence - _lastSeq) <= 0) return;
-            if (IsStale(UnityEngine.Time.time, .5f)) _head = _count = 0;
             _haveSeq = true;
             _lastSeq = s.Sequence;
             _lastPushTime = UnityEngine.Time.time;

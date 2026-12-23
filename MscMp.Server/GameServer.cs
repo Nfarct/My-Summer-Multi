@@ -12,7 +12,7 @@ namespace MscMp.Server
     /// Ядро сервера: TCP (надёжные события, сейв) + UDP (частые состояния, relay).
     /// Здесь же — вся авторитетная логика мира (часы, сон, кошельки, владение).
     /// </summary>
-    public sealed class GameServer
+    public sealed partial class GameServer
     {
         private readonly ServerOptions _options;
         private readonly WorldState _world;
@@ -235,6 +235,9 @@ namespace MscMp.Server
                     case MsgType.ItemClaim: lock (_itemGate) OnItemClaim(session, r); break;
                     case MsgType.ItemRelease: lock (_itemGate) OnItemRelease(session, r); break;
                     case MsgType.ItemTransform: lock (_itemGate) OnItemTransform(session, r); break;
+                    case MsgType.Service:
+                    case MsgType.BodyPatch:
+                    case MsgType.Tow: lock (_itemGate) OnMaintenance(session, type, r); break;
                     case MsgType.Stock: lock (_itemGate) OnStock(session,r); break;
                     case MsgType.Interaction:
                     case MsgType.Product: lock (_itemGate) OnSceneChange(session,type,r); break;
@@ -330,6 +333,7 @@ namespace MscMp.Server
                     kv.Value.WriteTo(parked);
                     session.Send((byte)MsgType.ExitVehicle, parked.ToRawArray());
                 }
+                ReplayMaintenance(session);
                 foreach (string key in _stock.Keys) session.Send((byte)MsgType.Stock,StockPayload(key));
                 foreach (var state in _doors.Values)
                     session.Send((byte)MsgType.Interaction, state);
@@ -527,6 +531,8 @@ namespace MscMp.Server
                     writer.Write(body.Length);
                     writer.Write(body);
                 }
+                foreach (var value in _maintenance.Values) Save(MsgType.Service, value);
+                foreach (var patch in _body.Values) Save(MsgType.BodyPatch, patch);
                 foreach (string key in _stock.Keys) Save(MsgType.Stock,StockPayload(key));
                 foreach (var door in _doors.Values) Save(MsgType.Interaction, door);
                 foreach (var item in _products.Values)
@@ -564,6 +570,10 @@ namespace MscMp.Server
                         if (product == null || product.Kind.Length == 0) throw new InvalidDataException();
                         _products[product.Key]=product;
                     }
+                    else if (type == MsgType.Service || type == MsgType.BodyPatch)
+                    {
+                        if (!StoreMaintenance(type, r, null)) throw new InvalidDataException();
+                    }
                     else if (type == MsgType.Stock)
                     {
                         string key=r.ReadString();
@@ -584,7 +594,7 @@ namespace MscMp.Server
             }
             catch (Exception e)
             {
-                _doors.Clear(); _products.Clear(); _settled.Clear(); _stock.Clear();
+                _doors.Clear(); _products.Clear(); _settled.Clear(); _stock.Clear(); _maintenance.Clear(); _body.Clear();
                 Log.Warn("Не прочитан сетевой снимок: "+e.Message);
             }
         }
@@ -920,14 +930,16 @@ namespace MscMp.Server
                                     RelayUdp(owner, type, data);
                             }
                             break;
+                        case MsgType.UdpTowed:
                         case MsgType.UdpVehicleState:
                             // Состояние техники принимаем только от её владельца:
                             // запоздалые пакеты прошлого водителя дёргали машину.
-                            if ((data.Length != 65 && data.Length != 74) || _world.GetVehicleOwner(data[5]) != owner.Id) break;
+                            if (data.Length != 65 && data.Length != 74) break;
+                            if (type == MsgType.UdpVehicleState && _world.GetVehicleOwner(data[5]) != owner.Id) break;
                             using (var vr = new PacketReader(data, 5, data.Length - 5))
                             {
                                 var s = VehicleNetState.Deserialize(vr);
-                                if (ValidVehicle(s))
+                                if (ValidVehicle(s) && (type != MsgType.UdpTowed || AcceptTowPose(owner.Id, s)))
                                     RelayUdp(owner,type,data);
                             }
                             break;
@@ -1005,6 +1017,8 @@ namespace MscMp.Server
         public void OnPlayerDisconnected(int playerId)
         {
             var released = _world.RemovePlayer(playerId);
+            lock (_itemGate)
+                if (_world.PlayerCount == 0) { _ignition.Clear(); _tow = TowLink.Empty; }
             lock (_uploadGate) _uploads.Remove(playerId);
             using (var w = new PacketWriter())
             {

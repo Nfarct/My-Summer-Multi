@@ -235,6 +235,14 @@ namespace MscMp.Client.Game
         public void Show(MscMp.Shared.PlayerNetState s,int id,bool passenger) {}
         public static void Read(ref MscMp.Shared.PlayerNetState s) {}
     }
+    internal class ServiceSync
+    {
+        internal ServiceSync(MscMp.Client.Net.MpConnection net, VehicleSync vehicles) {}
+        internal void Scan() {}
+        internal void Reset() {}
+        internal void Update(float dt) {}
+        internal void Receive(MsgType type, PacketReader reader) {}
+    }
     internal class SceneSync
     {
         internal SceneSync(MscMp.Client.Net.MpConnection net) {}

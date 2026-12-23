@@ -534,6 +534,10 @@ partial class Review
             Await(() => world.GetPlayer(bad.PlayerId)?.Vitals.Hunger == 37, bad, b);
             server.Stop();
             var restored = new GameServer(options);
+            Check(Field<System.Collections.Generic.Dictionary<string,byte[]>>(restored,"_maintenance").ContainsKey("0:Fluid/Motor/Oilpan/Oil") &&
+                Field<System.Collections.Generic.Dictionary<int,byte[]>>(restored,"_body").ContainsKey(2) &&
+                Field<System.Collections.Generic.Dictionary<string,byte[]>>(restored,"_ignition").Count == 0 &&
+                !Field<TowLink>(restored,"_tow").Attached, "После перезапуска сохранены масло и кузов, трос и зажигание сброшены");
             Check(Field<System.Collections.Generic.Dictionary<string,byte[]>>(restored,"_doors").ContainsKey("yard/front"),
                 "После перезапуска восстановлено последнее положение двери");
             Check(Field<System.Collections.Generic.Dictionary<string,ProductState>>(restored,"_products").Count == 1,

@@ -80,6 +80,7 @@ partial class Review
             host.SendUdp(MsgType.UdpVehicleState, w => w.WriteRaw(state.SerializePayload()));
             Await(() => vehicle, host, guest);
             Check(vehicle, "Передача оборотов, передачи и руля через UDP");
+            CheckMaintenance(tcp, udp, host, guest, world);
             CheckParking(tcp, udp, host, guest, world);
             var duplicate = new MpConnection();
             try
@@ -264,6 +265,13 @@ partial class Review
         boat.Sequence++;
         stream.Push(boat);
         Check(!stream.Sample(Time.time).HasValue, "После обрыва не смешиваются старые и новые позиции транспорта");
+        Time.time += 2;
+        boat.Sequence = 0;
+        stream.Push(boat);
+        Time.time += .08f;
+        boat.Sequence++;
+        stream.Push(boat);
+        Check(stream.Sample(Time.time).HasValue, "После паузы можно заново начать нумерацию пакетов");
         Time.time = oldTime;
         var sample = PlayerNetState.Create();
         sample.Flags = PlayerFlags.Crouch | PlayerFlags.Low | PlayerFlags.Smoking;
