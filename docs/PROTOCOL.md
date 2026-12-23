@@ -29,6 +29,7 @@ UDP сервер→клиент: `[uint32 0][byte msgType][int32 ownerId][payloa
 | обе | Chat | (S→C: int32 playerId +) string text (≤300) |
 | C→S | Death | bool dead |
 | S→C | Death | int32 playerId, bool dead |
+| C→S | Respawn | Без данных. Сервер сбрасывает сон и рассылает Death с флагом false |
 
 ## Экономика и время
 
@@ -52,11 +53,24 @@ UDP сервер→клиент: `[uint32 0][byte msgType][int32 ownerId][payloa
 | S→C | VehicleOwnership | int32 vehicleId, int32 playerId (-1 = свободна) |
 | C→S | ItemClaim | string key |
 | S→C | ItemClaim | string key, bool ok |
-| C→S | ItemRelease | string key, 3×float pos, 4×float rot |
+| C→S | ItemRelease | string key, затем 3×float pos и 4×float rot для свободного предмета. Для установленной детали передаётся только ключ |
 | S→C | ItemRelease | string key (+ 28 байт pos/rot, если есть) |
-| C→S | ItemTransform | string key, 3×float pos, 4×float rot (только держатель; отправителю эхо не шлётся) |
+| обе | ItemTransform | string key, 3×float pos, 4×float rot, необязательный блок крепления. Сервер принимает данные только от держателя и не отправляет их ему обратно |
 | S→C | ItemHeld | string key, int32 playerId (-1 = освобождён) |
 | обе | NpcBatch | byte count, затем на NPC: byte id, 3×float pos, 4×float rot, float speed |
+
+### Восстановление предметов при подключении
+
+Блок крепления состоит из байта версии (1), байта номера машины (0 — снято, 1 или 2 — установлено),
+байта числа болтов (0…64) и одного байта стадии (0…32) на болт.
+После Welcome сервер передаёт последнее подтверждённое событие для каждого ключа,
+затем список держателей. Для установленной детали это ItemTransform с блоком крепления,
+для отпущенного предмета — ItemRelease с позой. Освобождение без позы сохраняет данные крепления.
+Обновления UDP в снимок не входят. Клиент откладывает применение снимка до загрузки сцены.
+Новый захват отменяет отложенную позу для этого ключа.
+
+Кэш рассчитан на 2048 ключей в рамках работы сервера. Он не меняет формат файлов мира
+и очищается при перезапуске процесса.
 
 ## Сейв
 

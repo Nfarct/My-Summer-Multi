@@ -27,6 +27,7 @@ namespace MscMp.Client.Game
             {
                 clone.name = "SATSUMA_MP2";
                 IsolateSetup(clone);
+                IsolateMeshSaves(clone);
 
                 // При загрузке сцены оригинал временно прикреплён к миру.
                 // Скопированное крепление удерживает копию над землёй.
@@ -52,6 +53,14 @@ namespace MscMp.Client.Game
 
             MscMpClient.LogLine("Satsuma: " + original.transform.position + ", Satsuma 2: " + position);
             return true;
+        }
+
+        // A cloned panel has no independent ES2 save path. Otherwise both
+        // copies try to write the same mesh on application exit.
+        internal static void IsolateMeshSaves(GameObject clone)
+        {
+            foreach (var save in clone.GetComponentsInChildren<ES2Auto>(true))
+                save.saveMesh = false;
         }
 
         private static void IsolateSetup(GameObject clone)

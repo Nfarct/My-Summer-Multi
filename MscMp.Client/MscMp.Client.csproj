@@ -35,6 +35,10 @@
       <HintPath>$(ManagedPath)\Assembly-CSharp.dll</HintPath>
       <Private>false</Private>
     </Reference>
+    <Reference Include="ES2">
+      <HintPath>$(ManagedPath)\ES2.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
     <Reference Include="PlayMaker">
       <HintPath>$(ManagedPath)\PlayMaker.dll</HintPath>
       <Private>false</Private>
