@@ -185,6 +185,27 @@ namespace MscMp.Client.Game
                 }
                 if (group != "DatabaseMotor" && group != "DatabaseMechanics" &&
                     group != "DatabaseBody" && group != "DatabaseOrders") continue;
+                if (group == "DatabaseMotor" && f.name == "Distributor")
+                {
+                    var spark = v.FindFsmFloat("SparkAngle");
+                    var partRef = v.FindFsmGameObject("ThisPart");
+                    if (spark != null)
+                        Bind(0, "Timing/Distributor", () => spark.Value, degrees =>
+                        {
+                            spark.Value = degrees;
+                            if (partRef == null || partRef.Value == null) return;
+                            foreach (var hand in partRef.Value.GetComponents<PlayMakerFSM>())
+                            {
+                                if (hand.FsmName != "HandRotate") continue;
+                                var rotation = hand.Fsm.Variables.FindFsmFloat("Rotation");
+                                if (rotation != null) rotation.Value = degrees;
+                            }
+                            // HandRotate uses the pivot's local Z as the starting
+                            // angle for the next turn. Leave the Data FSM running.
+                            var pivot = partRef.Value.transform.Find("Pivot");
+                            if (pivot != null) pivot.localRotation = Quaternion.Euler(0f, 0f, degrees);
+                        }, .01f);
+                }
                 if (group == "DatabaseMotor" && f.name == "CamshaftGear")
                 {
                     var angle = v.FindFsmFloat("Angle");

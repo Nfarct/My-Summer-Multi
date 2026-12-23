@@ -8,6 +8,34 @@ partial class Review
 {
     static void CheckMaintenance(int tcp, int udp, MpConnection host, MpConnection guest, WorldState world)
     {
+        Check(MscMp.Client.Game.ItemSync.PartIndex("crankshaft(Clone)", 0) == 85 &&
+              MscMp.Client.Game.ItemSync.PartIndex("headers(Clone)", 7) == 99 &&
+              MscMp.Client.Game.ItemSync.PartIndex("carburator(Clone)", 40) == 80 &&
+              MscMp.Client.Game.ItemSync.PartIndex("door left(Clone)", 19) == 3,
+              "Частично собранная машина сохраняет ключи двигателя и кузова");
+        Check(MscMp.Client.Game.ItemSync.PartIndex("disc brake(Clone)", 32) == 32 &&
+              MscMp.Client.Game.ItemSync.PartIndex("battery(Clone)", -1) == -1 &&
+              MscMp.Client.Game.ItemSync.PartIndex("custom(Clone)", -1) == -1,
+              "Одинаковые и неизвестные детали не получают чужой ключ");
+        ProductState Product(string kind, byte socket, float tightness, float resource)
+        {
+            using var buffer = new PacketWriter();
+            new ProductState { Key = "mp/" + Guid.NewGuid().ToString("N"), Kind = kind,
+                Socket = socket, Rotation = NetQuaternion.Identity, Tightness = tightness, Resource = resource }.Write(buffer);
+            var bytes = buffer.ToRawArray();
+            using var reader = new PacketReader(bytes, 0, bytes.Length);
+            return ProductState.Read(reader);
+        }
+        Check(Product("Sparkplug", 5, 8, 92)?.Resource == 92 &&
+            Product("Oilfilter", 6, 4, 1)?.Tightness == 4 &&
+            Product("Alternatorbelt", 7, 0, 50)?.Socket == 7 &&
+            Product("Battery", 1, 0, 145)?.Resource == 145 &&
+            Product("Milk", 0, 0, 0)?.Socket == 0,
+            "Передача крепления, затяжки и состояния расходников, совместимость с обычным товаром");
+        Check(Product("Sparkplug", 6, 8, 92) == null && Product("Milk", 1, 0, 0) == null &&
+            Product("Battery", 1, 0, float.NaN) == null && Product("Sparkplug", 2, 9, 87) == null &&
+            Product("Oilfilter", 6, -1, 0) == null && Product("Alternatorbelt", 7, 0, 101) == null,
+            "Чужие крепления и недопустимые параметры расходников отклоняются");
         var oil = new ServiceValue { Key = "Fluid/Motor/Oilpan/Oil", Value = 2.75f };
         var dial = new ServiceValue { Vehicle = ServiceValue.World, Key = "Stove/Power1", Value = 51.4f };
         var engine = new ServiceValue { Key = "Engine/Key", Value = 2 };
@@ -91,6 +119,11 @@ partial class Review
             guest.SendTcp(MsgType.ExitVehicle, w => w.WriteInt32(0));
             Await(() => !rope.Attached && world.GetVehicleOwner(0) < 0, host, guest);
             Check(rope.Revision == 2 && rope.Other(0) == -1, "После снятия троса буксировка прекращается");
+            Check(new ServiceValue { Key = "Timing/Distributor", Value = 14.5f }.Valid() &&
+                !new ServiceValue { Key = "Timing/Distributor", Value = -1 }.Valid() &&
+                !new ServiceValue { Key = "Timing/Distributor", Value = 21 }.Valid() &&
+                !new ServiceValue { Vehicle = 1, Key = "Timing/Distributor", Value = 7 }.Valid(),
+                "Угол зажигания ограничен диапазоном штатного трамблёра");
             Check(new ServiceValue { Key = "Timing/CamshaftGear", Value = 355 }.Valid() &&
                 new ServiceValue { Key = "Timing/GearMesh", Value = 180 }.Valid() &&
                 !new ServiceValue { Key = "Timing/GearMesh", Value = -1 }.Valid() &&

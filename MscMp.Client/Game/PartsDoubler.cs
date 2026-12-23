@@ -48,8 +48,9 @@ namespace MscMp.Client.Game
             for (int i = 0; i < toDup.Count; i++)
             {
                 var part = toDup[i];
-                Originals.Add(new KeyValuePair<string, GameObject>(part.name + "#" + i, part));
-                Duplicate(part, i);
+                int index = ItemSync.PartIndex(part.name, i);
+                Originals.Add(new KeyValuePair<string, GameObject>(part.name + "#" + index, part));
+                Duplicate(part, index);
             }
 
             MscMpClient.LogLine("Удвоено запчастей: " + DuplicatedCount + " (из " + toDup.Count + ")");

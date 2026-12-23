@@ -53,7 +53,10 @@ namespace MscMp.Client.Game
         {
             public GameObject Object;
             public ProductState State;
-            public FsmFloat Condition;
+            public FsmFloat Condition, Tightness, Resource;
+            public FsmBool Installed;
+            public bool Applying;
+            public float Retry;
             public FsmBool Consumed;
             public PlayMakerArrayListProxy Items, Paint;
             public bool Sent;
@@ -133,6 +136,13 @@ namespace MscMp.Client.Game
                     var v = f.Fsm.Variables;
                     obj.Consumed = v.FindFsmBool("ItemConsumed") ?? v.FindFsmBool("Consumed");
                     obj.Condition = v.FindFsmFloat("Condition");
+                    if (state.Kind == "Battery" || state.Kind == "Sparkplug" ||
+                        state.Kind == "Oilfilter" || state.Kind == "Alternatorbelt")
+                    {
+                        obj.Installed = v.FindFsmBool("Installed");
+                        obj.Tightness = v.FindFsmFloat("Tightness");
+                        obj.Resource = v.FindFsmFloat("Charge") ?? v.FindFsmFloat("Wear") ?? v.FindFsmFloat("Dirt");
+                    }
                     var list = v.FindFsmGameObject("ProductSpawner");
                     if (list != null && _productList != null) list.Value = _productList;
                 }
@@ -185,10 +195,112 @@ namespace MscMp.Client.Game
                 copy.SetActive(true);
                 obj = Track(copy, state);
             }
+            if (obj.Installed != null && (state.Socket != 0 || obj.State.Socket != 0 || obj.Installed.Value))
+            {
+                obj.Applying = true;
+                obj.Retry = 0;
+                if (state.Socket != 0) _items.SetFitted(state.Key, true);
+            }
             obj.State = state; obj.Sent = true;
             if (obj.Condition != null) obj.Condition.Value = state.Condition;
             Restore(obj.Items, state.Items);
             Restore(obj.Paint, state.Paint);
+        }
+
+        // Only use local game objects and a fixed set of service sockets.
+        private static readonly string[] Pivots = { "", "battery", "sparkplug1", "sparkplug2",
+            "sparkplug3", "sparkplug4", "oil filter", "alternator belt" };
+
+        private static Transform Root(byte socket)
+        {
+            if (socket == 1)
+            {
+                var car = VehicleRegistry.Get((int)VehicleId.Satsuma);
+                return car == null ? null : car.transform.Find("MiscParts");
+            }
+            var row = GameObject.Find("Database/DatabaseMotor/" + (socket <= 5 ? "Cylinderhead" : "Block"));
+            if (row != null)
+                foreach (var f in row.GetComponents<PlayMakerFSM>())
+                {
+                    if (f.FsmName != "Data") continue;
+                    var part = f.Fsm.Variables.FindFsmGameObject("ThisPart");
+                    if (part != null && part.Value != null) return part.Value.transform;
+                }
+            return null;
+        }
+
+        private static byte SocketOf(Live item)
+        {
+            var parent = item.Object.transform.parent;
+            if (parent == null || item.Installed == null || !item.Installed.Value) return 0;
+            for (byte i = 1; i < Pivots.Length; i++)
+                if (ProductState.Fits(item.State.Kind, i) && parent.name == "pivot_" + Pivots[i] &&
+                    parent.parent == Root(i)) return i;
+            return 0;
+        }
+
+        private static void Fit(Live item, byte actual)
+        {
+            var msg = item.State;
+            var go = item.Object;
+            if (actual != 0)
+            {
+                foreach (var f in go.GetComponents<PlayMakerFSM>())
+                    if (f.FsmName == "Removal" && f.isActiveAndEnabled)
+                        SceneState.Enter(f, "Remove part");
+                return;
+            }
+            var root = Root(msg.Socket);
+            if (root == null) return;
+            var trigger = root.Find("trigger_" + Pivots[msg.Socket]);
+            if (trigger == null) return;
+            foreach (var f in trigger.GetComponents<PlayMakerFSM>())
+            {
+                if (f.FsmName != "Assembly" || !f.isActiveAndEnabled) continue;
+                var slot = f.Fsm.Variables.FindFsmGameObject("Part");
+                if (slot == null) return;
+                var rb = go.GetComponent<Rigidbody>();
+                if (rb == null) return;
+                rb.position = go.transform.position = trigger.position;
+                rb.rotation = go.transform.rotation = trigger.rotation;
+                slot.Value = go;
+                f.SendEvent("ASSEMBLE");
+                return;
+            }
+        }
+
+        private bool UpdateFit(Live item)
+        {
+            var msg = item.State;
+            byte actual = SocketOf(item);
+            if (item.Applying)
+            {
+                if (actual != msg.Socket)
+                {
+                    if (Time.time >= item.Retry)
+                    {
+                        Fit(item, actual);
+                        item.Retry = Time.time + .5f;
+                    }
+                    return false;
+                }
+                if (actual != 0)
+                {
+                    if (item.Tightness != null) item.Tightness.Value = msg.Tightness;
+                    if (item.Resource != null) item.Resource.Value = msg.Resource;
+                }
+                item.Applying = false;
+                _items.SetFitted(msg.Key, actual != 0);
+                return false;
+            }
+            float tightness = item.Tightness == null ? 0 : Mathf.Clamp(item.Tightness.Value, 0, 8);
+            float resource = item.Resource == null ? 0 : Mathf.Clamp(item.Resource.Value, 0, actual == 1 ? 200 : 100);
+            if (actual == msg.Socket && (actual == 0 || Math.Abs(msg.Tightness - tightness) < .01f)) return false;
+            _items.SetFitted(msg.Key, actual != 0);
+            msg.Socket = actual;
+            msg.Tightness = tightness;
+            msg.Resource = resource;
+            return true;
         }
 
         private static bool Capture(PlayMakerArrayListProxy list, ref byte[] snapshot)
@@ -240,7 +352,9 @@ namespace MscMp.Client.Game
                     continue;
                 }
                 if (!obj.Object.activeInHierarchy || Time.time - obj.Start < .3f) continue;
-                bool changed = Capture(obj.Items, ref msg.Items) | Capture(obj.Paint, ref msg.Paint);
+                bool fitted = obj.Installed != null && UpdateFit(obj);
+                if (obj.Applying) continue;
+                bool changed = fitted | Capture(obj.Items, ref msg.Items) | Capture(obj.Paint, ref msg.Paint);
                 float condition = obj.Condition == null ? 100f : Mathf.Clamp(obj.Condition.Value, 0, 100);
                 if (obj.Sent && !changed && Math.Abs(condition - msg.Condition) < 5f) continue;
                 var t = obj.Object.transform; var p = t.position; var q = t.rotation;

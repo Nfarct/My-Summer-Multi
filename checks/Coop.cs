@@ -24,6 +24,11 @@ partial class Review
         var log = new List<bool>();
         var remote = new List<bool>();
         bool correctOrigins = true;
+        var first = new ProductState { Key = "mp/" + Guid.NewGuid().ToString("N"),
+            Kind = "Sparkplug", Socket = 3, Rotation = NetQuaternion.Identity, Tightness = 8, Resource = 96 };
+        var second = new ProductState { Key = "mp/" + Guid.NewGuid().ToString("N"),
+            Kind = "Sparkplug", Socket = 3, Rotation = NetQuaternion.Identity, Tightness = 8, Resource = 90 };
+        var arrivals = new Dictionary<string, byte>();
         int delivered = 0, shelf = -1;
         string stockKey = "Milk";
         bool vehicle = false;
@@ -36,7 +41,13 @@ partial class Review
                 correctOrigins &= state.Origin == (state.Open ? host.PlayerId : guest.PlayerId);
             }
             if (type == MsgType.Stock && r.ReadString() == stockKey) shelf = r.ReadInt32();
-            if (type == MsgType.Product && ProductState.Read(r).Key == bag.Key) delivered++;
+            if (type == MsgType.Product)
+            {
+                var product = ProductState.Read(r);
+                if (product.Key == bag.Key) delivered++;
+                else if (product.Kind.Length == 0) arrivals.Remove(product.Key);
+                else arrivals[product.Key] = product.Socket;
+            }
             if (type == MsgType.UdpVehicleState && r.ReadInt32() == host.PlayerId)
             {
                 var car = VehicleNetState.Deserialize(r);
@@ -80,6 +91,20 @@ partial class Review
             host.SendUdp(MsgType.UdpVehicleState, w => w.WriteRaw(state.SerializePayload()));
             Await(() => vehicle, host, guest);
             Check(vehicle, "Передача оборотов, передачи и руля через UDP");
+            host.SendTcp(MsgType.Product, first.Write);
+            Await(() => arrivals.ContainsKey(first.Key), host, guest);
+            guest.SendTcp(MsgType.Product, second.Write);
+            Await(() => arrivals.ContainsKey(second.Key), host, guest);
+            Check(arrivals[first.Key] == 3 && arrivals[second.Key] == 0,
+                "В одно гнездо ставится одна свеча, второй покупатель получает исправление");
+            first.Kind = "";
+            host.SendTcp(MsgType.Product, first.Write);
+            host.SendTcp(MsgType.Product, second.Write);
+            Await(() => !arrivals.ContainsKey(first.Key) && arrivals[second.Key] == 3, host, guest);
+            Check(arrivals[second.Key] == 3, "После снятия первой свечи гнездо снова доступно");
+            second.Kind = "";
+            host.SendTcp(MsgType.Product, second.Write);
+            Await(() => arrivals.Count == 0, host, guest);
             CheckMaintenance(tcp, udp, host, guest, world);
             CheckParking(tcp, udp, host, guest, world);
             var duplicate = new MpConnection();

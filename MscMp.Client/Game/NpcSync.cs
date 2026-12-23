@@ -26,7 +26,8 @@ namespace MscMp.Client.Game
             "NPC_CARS/BusSpawnRykipohja/BUS","TRAIN/SpawnEast/TRAIN",
             "STORE/TeimoInShop", "STORE/TeimoInBike",
             "TRAFFIC/Police/Checkpoints/Cops/POLICECAR1",
-            "TRAFFIC/Police/Checkpoints/Cops/POLICECAR2"
+            "TRAFFIC/Police/Checkpoints/Cops/POLICECAR2",
+            "TRAFFIC/Lake/AIboat1"
         };
 
         private readonly MpConnection _conn;

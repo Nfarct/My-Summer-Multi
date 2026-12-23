@@ -39,6 +39,7 @@ namespace MscMp.Shared
             if (Vehicle > 1) return false;
             if (Key == "Terminal/Starter" || Key == "Terminal/Positive" || Key == "Terminal/Negative")
                 return Value >= 0 && Value <= 8 && Value == (int)Value;
+            if (Key == "Timing/Distributor") return Vehicle == 0 && Value >= 0f && Value <= 20f;
             if (Key == "Timing/CamshaftGear" || Key == "Timing/GearMesh") return Vehicle == 0 && Value >= 0f && Value <= 360f;
             if (Key == "Engine/Temperature") return Vehicle == 0 && Value >= -60 && Value <= 300;
             if (Key == "Engine/Key") return Value >= 0 && Value <= 4 && Value == (int)Value;

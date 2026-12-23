@@ -68,6 +68,22 @@ namespace MscMp.Shared
         public NetVector3 Position;
         public NetQuaternion Rotation;
         public float Condition;
+        // Optional suffix for service parts. Loose products retain the original layout.
+        public byte Socket;
+        public float Tightness, Resource;
+
+        public static bool Fits(string kind, byte socket)
+        {
+            switch (kind)
+            {
+                case "Battery": return socket == 1;
+                case "Sparkplug": return socket >= 2 && socket <= 5;
+                case "Oilfilter": return socket == 6;
+                case "Alternatorbelt": return socket == 7;
+                default: return false;
+            }
+        }
+
         public byte[] Items = new byte[0], Paint = new byte[0];
         public void Write(PacketWriter w)
         {
@@ -78,6 +94,7 @@ namespace MscMp.Shared
             w.WriteSingle(Condition);
             w.WriteByte((byte)Items.Length).WriteRaw(Items);
             w.WriteByte((byte)Paint.Length).WriteRaw(Paint);
+            if (Socket != 0) w.WriteByte(Socket).WriteSingle(Tightness).WriteSingle(Resource);
         }
 
         public static ProductState Read(PacketReader r)
@@ -93,6 +110,14 @@ namespace MscMp.Shared
                 s.Condition >= 0 && s.Condition <= 100 && InteractionState.Valid(s.Rotation))) return null;
             s.Items = ReadList(r);
             s.Paint = ReadList(r);
+            if (r.Remaining == 9)
+            {
+                s.Socket = r.ReadByte();
+                s.Tightness = r.ReadSingle();
+                s.Resource = r.ReadSingle();
+                if (!Fits(s.Kind, s.Socket) || !(s.Tightness >= 0 && s.Tightness <= 8) ||
+                    !(s.Resource >= 0 && s.Resource <= (s.Socket == 1 ? 200 : 100))) return null;
+            }
             return r.Remaining == 0 && s.Items.Length <= 64 && s.Paint.Length <= 64 ? s : null;
         }
 

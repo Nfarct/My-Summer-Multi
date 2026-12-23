@@ -90,6 +90,22 @@ namespace MscMp.Server
                 {
                     if (_consumed.Contains(item.Key)) return;
                     if (known && previous.Kind != item.Kind || !known && _products.Count >= 1024) return;
+                    if (item.Socket != 0)
+                    {
+                        // Two players may fit different purchases to the same
+                        // socket before either sees the other player's action.
+                        foreach (var other in _products.Values)
+                        {
+                            if (other.Key == item.Key || other.Socket != item.Socket) continue;
+                            if (known) item = previous;
+                            else item.Socket = 0;
+                            using var correction = new PacketWriter();
+                            item.Write(correction);
+                            session.Send((byte)type, correction.ToRawArray());
+                            break;
+                        }
+                        if (item.Socket != 0) _settled.Remove(item.Key);
+                    }
                     _products[item.Key] = item;
                 }
                 item.Write(w);

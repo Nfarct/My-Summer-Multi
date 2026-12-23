@@ -191,6 +191,7 @@ namespace MscMp.Client.Game
     public static class SeatData { public static bool GetPassengerSeat(int id, out Vector3 p) { p = default; return true; } }
     internal class PartMount
     {
+        public static IEnumerable<GameObject> DatabaseParts() => Array.Empty<GameObject>();
         public void RestoreJoint() { }
         public bool Dirty => false;
         public bool Pending { get; set; }
