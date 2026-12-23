@@ -18,7 +18,7 @@ namespace MscMp.Client
         public override string ID => "MscMpClient";
         public override string Name => "My Summer Multi";
         public override string Author => "MysumerMulti";
-        public override string Version => "0.4.2";
+        public override string Version => "0.4.3";
         public override string Description =>
             "Мультиплеер через выделенный сервер: 2 сатсумы, раздельные кошельки/виталсы, пассажирские места.";
 
@@ -66,10 +66,12 @@ namespace MscMp.Client
         private bool _saveApplied;
         private bool _reloadForSave;
         private bool _worldSetupDone;
+        private Transform _death;
+        private bool _dead;
         /// <summary>Скачанный мир, полученный в игре: пишем на диск только в главном меню,
         /// иначе сохранение игры при выходе в меню затирает его старым состоянием.</summary>
         private System.Collections.Generic.List<SaveIo.SaveFile> _deferredSave;
-        private bool CanUploadSave => _gameLoaded && _conn.IsConnected && _conn.IsClockAuthority && (_saveApplied || _emptyWorld) && !_pendingSaveRequest && !_reloadForSave;
+        private bool CanUploadSave => _gameLoaded && !_dead && _conn.IsConnected && _conn.IsClockAuthority && (_saveApplied || _emptyWorld) && !_pendingSaveRequest && !_reloadForSave;
         private string _status = "не подключено";
         private float _stateTimer, _hudTimer;
         private ushort _seq;
@@ -124,6 +126,9 @@ namespace MscMp.Client
             _reloadForSave = false;
             _saveUploadTimer = 120f;
             GameAccess.Probe();
+            // The death controller is inactive during normal gameplay.
+            var systems = GameObject.Find("/Systems");
+            _death = systems == null ? null : systems.transform.Find("Death");
             _wallet.OnGameLoaded();
             LogLine("Доступ к игре: " + GameAccess.ProbeReport());
 
@@ -260,6 +265,7 @@ namespace MscMp.Client
             _scene.Reset();
             _products.Reset();
             _service.Reset();
+            _dead = false;
             _items.Reset();
             _npcs.Reset();
             _wallet.Reset();
@@ -334,6 +340,16 @@ namespace MscMp.Client
             if (_pendingSaveRequest || _reloadForSave || (!_saveApplied && !_emptyWorld))
             {
                 if (_reloadForSave) _status = "Сейв получен — выйдите в меню и нажмите Continue";
+                return;
+            }
+
+            UpdateLife();
+            if (_dead)
+            {
+                _clock.Update(dt);
+                _vehicles.Update(dt);
+                _remotes.Update(dt);
+                _npcs.Update(dt);
                 return;
             }
 
@@ -423,6 +439,25 @@ namespace MscMp.Client
             int h = ((int)(minutes / 60f)) % 24;
             int m = ((int)minutes) % 60;
             return string.Format("{0:00}:{1:00}", h, m);
+        }
+
+        private void UpdateLife()
+        {
+            bool dead = _death != null && _death.gameObject.activeInHierarchy;
+            if (dead == _dead) return;
+            _dead = dead;
+            if (dead)
+            {
+                _passenger.Exit();
+                _lastDrivenVehicle = -1;
+                _conn.SendTcp(MsgType.Death, w => w.WriteBool(true));
+            }
+            else
+            {
+                _stateTimer = 0;
+                if (GameAccess.Player != null) _lastPos = GameAccess.Player.transform.position;
+                _conn.SendTcp(MsgType.Respawn, w => { });
+            }
         }
 
         private void UpdateDriverState()

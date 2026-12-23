@@ -193,9 +193,13 @@ namespace MscMp.Client.Game
     {
         public void RestoreJoint() { }
         public bool Dirty => false;
-        public bool Installed => false;
+        public bool Pending { get; set; }
+        public bool Installed { get; set; }
         public void Poll() { }
-        public void Apply(PacketReader reader) { }
+        public void Apply(PacketReader reader)
+        {
+            if (reader.Remaining >= 3 && reader.ReadByte() == 1) Installed = reader.ReadByte() != 0;
+        }
         public void Write(PacketWriter writer) { }
         public static Dictionary<GameObject, PartMount> Scan(IEnumerable<GameObject> items) => new();
     }

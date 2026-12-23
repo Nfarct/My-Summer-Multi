@@ -333,6 +333,9 @@ namespace MscMp.Server
                     kv.Value.WriteTo(parked);
                     session.Send((byte)MsgType.ExitVehicle, parked.ToRawArray());
                 }
+                foreach (var other in _world.Snapshot())
+                    if (other.Id != player.Id && other.IsConnected && other.Dead)
+                        session.Send((byte)MsgType.Death, DeathPayload(other));
                 ReplayMaintenance(session);
                 foreach (string key in _stock.Keys) session.Send((byte)MsgType.Stock,StockPayload(key));
                 foreach (var state in _doors.Values)
@@ -685,6 +688,7 @@ namespace MscMp.Server
         {
             var player = PlayerOf(session);
             if (player == null) return;
+            if (player.Dead) return;
             _world.SetSleeping(player, true);
             Log.Info(string.Format("Игрок {0} лёг спать.", player.Name));
             TryMorning();
@@ -708,15 +712,22 @@ namespace MscMp.Server
             SetDeath(player, r.ReadBool());
         }
 
+        private static byte[] DeathPayload(ServerPlayer player)
+        {
+            using var w = new PacketWriter();
+            return w.WriteInt32(player.Id).WriteBool(player.Dead).ToRawArray();
+        }
+
         private void SetDeath(ServerPlayer player, bool dead)
         {
-            _world.SetDead(player, dead);
-            Log.Warn(string.Format("Игрок {0} {1}.", player.Name, player.Dead ? "умер" : "ожил"));
-            using (var w = new PacketWriter())
+            lock (_itemGate)
             {
-                w.WriteInt32(player.Id);
-                w.WriteBool(player.Dead);
-                Broadcast((byte)MsgType.Death, w.ToRawArray(), -1);
+                var released = _world.SetDead(player, dead);
+                if (released == null) return;
+                Log.Info(string.Format("Игрок {0} {1}.", player.Name, dead ? "умер" : "ожил"));
+                BroadcastReleased(released);
+                Broadcast((byte)MsgType.Death, DeathPayload(player), -1);
+                if (dead) TryMorning();
             }
         }
 
@@ -724,7 +735,6 @@ namespace MscMp.Server
         {
             var player = PlayerOf(session);
             if (player == null) return;
-            _world.SetSleeping(player, false);
             SetDeath(player, false);
         }
 
@@ -735,8 +745,8 @@ namespace MscMp.Server
             int vehicleId = r.ReadInt32();
             var seat = (SeatKind)r.ReadByte();
 
-            int owner;
-            bool ok = _world.TrySetVehicleOwner(vehicleId, player.Id, seat, out owner);
+            int owner = _world.GetVehicleOwner(vehicleId);
+            bool ok = !player.Dead && _world.TrySetVehicleOwner(vehicleId, player.Id, seat, out owner);
             if (ok && seat == SeatKind.Driver) _parked.Remove(vehicleId);
             using (var w = new PacketWriter())
             {
@@ -779,7 +789,7 @@ namespace MscMp.Server
             var player = PlayerOf(session);
             if (player == null) return;
             string key = r.ReadString();
-            bool ok = key.Length <= 512 && !_consumed.Contains(key) && _world.TryClaimItem(key, player.Id);
+            bool ok = !player.Dead && key.Length <= 512 && !_consumed.Contains(key) && _world.TryClaimItem(key, player.Id);
             using (var w = new PacketWriter())
             {
                 w.WriteString(key);
@@ -826,6 +836,21 @@ namespace MscMp.Server
                     hasPose = true;
                 }
                 var body = w.ToRawArray();
+                // Keep the detach record together with the final drop pose.
+                // Otherwise a late join with the part still installed in its
+                // base save will ignore the position. Both records have the
+                // same key and pose prefix even across repeated pickups.
+                if (hasPose && _settled.TryGetValue(key, out var previous))
+                {
+                    int prefix = body.Length;
+                    byte[] data = previous.Body;
+                    if (data.Length >= prefix + 3 && data[prefix] == 1 && data[prefix + 1] == 0 &&
+                        data[prefix + 2] <= 64 && data.Length == prefix + 3 + data[prefix + 2])
+                    {
+                        Array.Resize(ref body, data.Length);
+                        Buffer.BlockCopy(data, prefix, body, prefix, data.Length - prefix);
+                    }
+                }
                 // An installed part releases ownership without sending a pose.
                 if (hasPose && (!key.StartsWith("mp/", StringComparison.Ordinal) || _products.ContainsKey(key)))
                     RememberItem(key, MsgType.ItemRelease, body);
@@ -1027,16 +1052,21 @@ namespace MscMp.Server
                 w.WriteInt32(_world.NpcAuthorityId);
                 Broadcast((byte)MsgType.PlayerLeft, w.ToRawArray(), -1);
             }
-            // Освобождённую технику и предметы — всем, иначе у них машина «застывает» на месте.
+            BroadcastReleased(released);
+            TryMorning();
+        }
+
+        private void BroadcastReleased(ReleasedObjects released)
+        {
             lock (_itemGate)
+            {
                 foreach (int vid in released.Vehicles)
                     if (_world.GetVehicleOwner(vid) < 0)
                         Broadcast((byte)MsgType.VehicleOwnership, VehicleOwnerPayload(vid, -1), -1);
-            lock (_itemGate)
                 foreach (string key in released.Items)
                     if (!_world.HasItemHolder(key))
                         Broadcast((byte)MsgType.ItemHeld, ItemHeldPayload(key, -1), -1);
-            TryMorning();
+            }
         }
 
         public void OnSessionClosed(ClientSession session)

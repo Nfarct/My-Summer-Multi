@@ -81,6 +81,23 @@ partial class Review
         players.Update(.08f);
         Check(root.transform.position.x == 500 && !players.DescribePeers().Contains("нет новых координат"),
             "После телепорта нет перелёта аватара через карту, координаты восстановились");
+        Time.time += 2;
+        state.Sequence = 0;
+        state.Position = new NetVector3(14, 0, 7);
+        players.HandleState(10, state);
+        players.Update(.08f);
+        Check(root.transform.position.x == 14, "После долгой паузы аватар принимает новую нумерацию поз");
+        players.HandleDeath(10, true);
+        state.Sequence = 3;
+        players.HandleState(10, state);
+        players.HandleDeath(10, false);
+        players.Update(.08f);
+        Check(!root.activeSelf, "Старая поза не появляется после возрождения до новых координат");
+        state.Sequence = 4;
+        state.Position = new NetVector3(15, 0, 7);
+        players.HandleState(10, state);
+        players.Update(.08f);
+        Check(root.activeSelf && root.transform.position.x == 15, "Первая свежая поза после возрождения применяется сразу");
         Time.time = now;
         players.RemovePlayer(10);
         Check(!root.activeSelf && players.Count == 0, "После выхода с сервера аватар исчезает");
@@ -140,6 +157,12 @@ partial class Review
             "Конечная позиция доставлена по TCP, запоздалый UDP игнорируется");
         receiver.HandleRemoteClaim(key, a.PlayerId);
         receiver.HandleRemoteTransform(key, new Vector3(12,0,0), default, a.PlayerId);
+        float oldTime = Time.time;
+        receiver.HandleRemoteTransform(key, new Vector3(12, 0, 0), default, a.PlayerId, 120);
+        Time.time += 2;
+        receiver.HandleRemoteTransform(key, new Vector3(13, 0, 0), default, a.PlayerId, 0);
+        Check(remote.Body.position.x == 13, "Предмет обновляет позицию после паузы и сброса нумерации пакетов");
+        Time.time = oldTime;
         receiver.Reset();
         Check(!remote.Body.isKinematic, "При разрыве связи физика предмета восстанавливается");
         remote.Body.isKinematic = true;
@@ -218,6 +241,46 @@ partial class Review
         }
         finally { raw.Disconnect(); }
         Await(() => world.PlayerCount == 2, sender, observer);
+        // Detach, then drop elsewhere. A joining client may still have the
+        // installed part from an older base save.
+        sender.SendTcp(MsgType.ItemClaim, w => w.WriteString(seat));
+        sender.SendTcp(MsgType.ItemTransform, w =>
+        {
+            w.WriteString(seat);
+            for (int i = 0; i < 7; i++) w.WriteSingle(i == 6 ? 1f : 0f);
+            w.WriteByte(1).WriteByte(0).WriteByte(1).WriteByte(0);
+        });
+        sender.SendTcp(MsgType.ItemRelease, w =>
+        {
+            w.WriteString(seat).WriteSingle(23);
+            for (int i = 1; i < 7; i++) w.WriteSingle(i == 6 ? 1f : 0f);
+        });
+        bool ordered = false;
+        void Sync(MsgType type, PacketReader packet) { if (type == MsgType.Pong) ordered = true; }
+        sender.OnMessage += Sync;
+        sender.SendTcp(MsgType.Ping, w => w.WriteInt64(901));
+        Await(() => ordered, sender, observer);
+        sender.OnMessage -= Sync;
+        var post = new MscMpClient();
+        Call(post, "InitComponents");
+        var again = Field<MpConnection>(post, "_conn");
+        try
+        {
+            again.Connect("127.0.0.1", tcp, udp, "Late", "");
+            Await(() => again.IsConnected && !Field<bool>(post, "_pendingSaveRequest"), sender, observer, again);
+            var items = Field<ItemSync>(post, "_items");
+            var remote = new GameObject("seat driver") { Body = new Rigidbody() };
+            items.Register(remote, seat);
+            var index = Field<System.Collections.IDictionary>(items, "_items");
+            var entry = index[seat];
+            var mount = new PartMount { Installed = true };
+            entry.GetType().GetField("Mount").SetValue(entry, mount);
+            items.Update(.1f);
+            Check(!mount.Installed, "При входе старая копия сиденья снимается с машины");
+            Check(remote.Body.position.x == 23, "Снятое сиденье появляется там, где его оставили после переноса");
+        }
+        finally { again.Disconnect(); }
+        Await(() => world.PlayerCount == 2, sender, observer);
     }
 
     static int Main()
@@ -227,6 +290,7 @@ partial class Review
         Environment.SetEnvironmentVariable("USERPROFILE", dir, EnvironmentVariableTarget.Process);
         if (!Path.GetFullPath(SaveIo.SaveDir).StartsWith(dir + Path.DirectorySeparatorChar))
             throw new Exception("Проверка изоляции сейвов не прошла");
+        CheckLifecycle(dir);
         var options = new ServerOptions { LocalHost = true, DataDir = dir, TcpPort = 0, UdpPort = 0 };
         var server = new GameServer(options);
         server.Start();
@@ -414,6 +478,31 @@ partial class Review
             npc.Update(0.1f);
             Check(police.transform.position.x == 0, "Если у гостя нет Teimo, Police остаётся в X=0. Получено X=" + police.transform.position.x);
 
+            const string eastName = "TRAIN/SpawnEast/TRAIN", westName = "TRAIN/SpawnWest/TRAIN";
+            var east = new GameObject("TRAIN");
+            var west = new GameObject("TRAIN");
+            east.transform.position = new Vector3(15, 0, 0);
+            west.transform.position = new Vector3(27, 0, 0);
+            GameObject.scene[eastName] = east;
+            npc.Update(2.1f);
+            GameObject.scene.Remove(eastName);
+            east.SetActive(false);
+            GameObject.scene[westName] = west;
+            var trainPacket = new PacketWriter();
+            trainPacket.WriteByte(1).WriteByte(12).WriteSingle(42).WriteSingle(0).WriteSingle(0)
+                .WriteSingle(0).WriteSingle(0).WriteSingle(0).WriteSingle(1).WriteSingle(0);
+            var trainBytes = trainPacket.ToRawArray();
+            using (var tr = new PacketReader(trainBytes, 0, trainBytes.Length)) npc.HandleBatch(tr);
+            npc.Update(2.1f);
+            Check(east.transform.position.x == 15 && west.transform.position.x == 42,
+                "После смены направления координаты получает только активный поезд");
+            var currentTime = Time.time;
+            Time.time += 3;
+            west.transform.position = new Vector3(52, 0, 0);
+            npc.Update(.1f);
+            Check(west.transform.position.x == 52, "Старые пакеты не удерживают поезд после потери связи");
+            Time.time = currentTime;
+            GameObject.scene.Remove(westName);
             int formerDriver = a.PlayerId;
             a.Disconnect();
             Await(() => world.PlayerCount == 1 && b.IsClockAuthority && vehicles.Driver(Boat) == -1, b);

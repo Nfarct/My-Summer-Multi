@@ -112,7 +112,13 @@ namespace MscMp.Client.Game
             RemotePlayer p;
             if (!_players.TryGetValue(playerId, out p)) return;
 
+            if (p.Dead) return;
             int count = p.Buffer.Count;
+            if (count != 0 && Time.time - p.Buffer[count - 1].Time > 1f)
+            {
+                p.Buffer.Clear();
+                count = 0;
+            }
             if (count != 0 && (short)(state.Sequence - p.Buffer[count - 1].State.Sequence) <= 0) return;
             if (count != 0)
             {
@@ -124,7 +130,7 @@ namespace MscMp.Client.Game
                 var b = state.Position;
                 float dx = b.X - a.X, dy = b.Y - a.Y, dz = b.Z - a.Z;
                 // Don't animate a respawn or teleport through walls.
-                if (gap > 1f || dx*dx + dy*dy + dz*dz > 25f*25f) p.Buffer.Clear();
+                if (dx*dx + dy*dy + dz*dz > 25f*25f) p.Buffer.Clear();
                 else p.Delay += .08f * (Mathf.Min(.2f, .09f + Mathf.Abs(gap - 1f/15f)) - p.Delay);
             }
             Received++;
@@ -142,8 +148,10 @@ namespace MscMp.Client.Game
         {
             RemotePlayer p;
             if (!_players.TryGetValue(playerId, out p)) return;
+            if (p.Dead == dead) return;
             p.Dead = dead;
-            if (p.Avatar != null) p.Avatar.SetActive(!dead && p.Buffer.Count > 0);
+            p.Buffer.Clear();
+            if (p.Avatar != null) p.Avatar.SetActive(false);
         }
 
         public void Update(float dt)

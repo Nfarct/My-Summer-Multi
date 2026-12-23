@@ -64,7 +64,10 @@ namespace MscMp.Client.Game
             // Wire IDs are fixed slots, independent of which objects are active in this scene.
             for (int i = 0; i < NpcNames.Length; i++)
             {
-                if (_npcs[i] != null) continue;
+                // The east and west train spawners reuse an ID. A disabled
+                // train can remain alive in the scene after its run ends.
+                if (_npcs[i] != null && _npcs[i].gameObject.activeInHierarchy) continue;
+                _npcs[i] = null;
                 var go = GameObject.Find(NpcNames[i]);
                 if (go==null && NpcNames[i]=="TRAIN/SpawnEast/TRAIN") go=GameObject.Find("TRAIN/SpawnWest/TRAIN");
                 if (go != null && go != GameAccess.Player) _npcs[i] = go.transform;
@@ -122,7 +125,7 @@ namespace MscMp.Client.Game
                 // Применяем удалённые состояния
                 for (int i = 0; i < _npcs.Length; i++)
                 {
-                    if (_npcs[i] == null) continue;
+                    if (_npcs[i] == null || !_npcs[i].gameObject.activeInHierarchy) continue;
                     NpcSnapshot s;
                     if (!_remote.TryGetValue(i, out s)) continue;
                     var npc=_npcs[i];

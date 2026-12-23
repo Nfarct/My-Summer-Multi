@@ -23,6 +23,7 @@ namespace MscMp.Client.Game
             public Quaternion StartRotation, EndRotation;
             public float Elapsed, Duration, Arrived;
             public Rigidbody MovingBody;
+            public float AwaitingDrop;
         }
 
         private readonly MpConnection _conn;
@@ -63,6 +64,7 @@ namespace MscMp.Client.Game
         private static void Thaw(ItemEntry item)
         {
             if (item.Frozen != null) item.Frozen.isKinematic = false;
+            item.AwaitingDrop = 0;
             item.Frozen = null;
             item.MovingBody = null;
             item.LastSeq = -1;
@@ -225,9 +227,27 @@ namespace MscMp.Client.Game
             ItemEntry e;
             // A replay of an installed part has no active holder. Ownership was
             // checked by the server before it recorded the original transform.
-            if (!_items.TryGetValue(key, out e) || e.Mount == null || e.Holder == _conn.PlayerId) return;
+            if (!_items.TryGetValue(key, out e) || e.Holder == _conn.PlayerId) return;
+            long start = reader.Position;
+            bool dropped = e.Holder < 0 && reader.Remaining >= 3 && reader.ReadByte() == 1 && reader.ReadByte() == 0;
+            reader.Position = start;
             Thaw(e);
-            e.Mount.Apply(reader);
+            if (e.Mount != null) e.Mount.Apply(reader);
+            if (!dropped) return;
+            // Native REMOVE can finish on a later PlayMaker step. Wait for
+            // the part to be free rather than moving its parent vehicle.
+            e.AwaitingDrop = 2f;
+            e.Target = pos;
+            e.EndRotation = rot;
+            ApplyDrop(e);
+        }
+
+        private void ApplyDrop(ItemEntry e)
+        {
+            if (e.Object == null || e.Holder >= 0) { e.AwaitingDrop = 0; return; }
+            if (e.Mount != null && (e.Mount.Installed || e.Mount.Pending)) return;
+            e.AwaitingDrop = 0;
+            HandleRemoteTransform(e.Key, e.Target, e.EndRotation);
         }
 
         private void ReplayDeferred()
@@ -262,7 +282,7 @@ namespace MscMp.Client.Game
                 }
                 if (owner >= 0 && sequence >= 0)
                 {
-                    if (e.LastSeq >= 0 && (short)(sequence - e.LastSeq) <= 0) return;
+                    if (e.LastSeq >= 0 && Time.time - e.Arrived < 1f && (short)(sequence - e.LastSeq) <= 0) return;
                     bool smooth = e.LastSeq >= 0 && Time.time - e.Arrived < .35f &&
                         Vector3.Distance(rb.position, pos) < 4f;
                     e.LastSeq = sequence;
@@ -336,6 +356,11 @@ namespace MscMp.Client.Game
             {
                 var obj = e.Object;
                 if (obj != null && e.Mount != null) e.Mount.Poll();
+                if (e.AwaitingDrop > 0)
+                {
+                    e.AwaitingDrop -= 1f / 15f;
+                    ApplyDrop(e);
+                }
                 bool changed = obj != null && e.Mount != null && e.Mount.Dirty;
                 bool held = obj != null && player != null &&
                     (obj == hand || obj.transform.IsChildOf(player.transform) ||

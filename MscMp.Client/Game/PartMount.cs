@@ -36,6 +36,7 @@ namespace MscMp.Client.Game
         private Joint _settlingJoint;
         private float _force, _torque, _restoreAt;
         internal bool Dirty { get; private set; }
+        internal bool Pending { get { return _pending != null; } }
         internal bool Installed { get { return CurrentCar() != 0; } }
 
         private static GameObject Variable(PlayMakerFSM f, string name)
