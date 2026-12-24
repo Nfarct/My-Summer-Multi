@@ -255,8 +255,9 @@ partial class Review
             vehicles.Update(.1f);
             Check(boat.position.x == old.x, "На ходу парковочная позиция не применяется");
             var server = Field<GameServer>(world.GetPlayer(host.PlayerId).Session, "_server");
-            Check(!Field<Dictionary<int, VehicleNetState>>(server, "_parked").ContainsKey(Boat),
-                "Повторная поездка отменяет прежнюю парковку");
+            var latest = Field<Dictionary<int, VehicleNetState>>(server, "_parked")[Boat];
+            Check(latest.Position.X == 77 && latest.Velocity.X == 0,
+                "Повторная поездка заменяет прежнюю парковку последней позицией без скорости");
             host.SendTcp(MsgType.EnterVehicle, w => w.WriteInt32(Boat).WriteByte((byte)SeatKind.Driver));
             Await(() => vehicles.Driver(Boat) == host.PlayerId, host, guest, conn);
         }

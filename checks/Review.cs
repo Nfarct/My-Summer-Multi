@@ -304,6 +304,7 @@ partial class Review
         Environment.SetEnvironmentVariable("USERPROFILE", dir, EnvironmentVariableTarget.Process);
         if (!Path.GetFullPath(SaveIo.SaveDir).StartsWith(dir + Path.DirectorySeparatorChar))
             throw new Exception("Проверка изоляции сейвов не прошла");
+        CheckPersistence(dir);
         CheckLifecycle(dir);
         var options = new ServerOptions { LocalHost = true, DataDir = dir, TcpPort = 0, UdpPort = 0 };
         var server = new GameServer(options);

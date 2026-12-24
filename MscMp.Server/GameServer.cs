@@ -24,7 +24,7 @@ namespace MscMp.Server
         private readonly Dictionary<string, (MsgType Type, byte[] Body)> _settled =
             new Dictionary<string, (MsgType, byte[])>();
         private const int MaxSettledItems = 2048;
-        // Session-only: on a server restart the native world save takes priority.
+        // Last validated position, also for crashes without a reliable exit.
         private readonly Dictionary<int, VehicleNetState> _parked = new Dictionary<int, VehicleNetState>();
         private readonly Dictionary<string,byte[]> _doors = new Dictionary<string,byte[]>();
         private readonly Dictionary<string,ProductState> _products = new Dictionary<string,ProductState>();
@@ -79,7 +79,9 @@ namespace MscMp.Server
                 if (item.Kind.Length == 0)
                 {
                     if (!known) return;
+                    _cargo.Remove(item.Key);
                     _products.Remove(item.Key);
+                    _carrySequence.Remove(item.Key);
                     _world.ReleaseItem(item.Key, player.Id);
                     _consumed.Add(item.Key);
                     _consumptionOrder.Enqueue(item.Key);
@@ -104,7 +106,7 @@ namespace MscMp.Server
                             session.Send((byte)type, correction.ToRawArray());
                             break;
                         }
-                        if (item.Socket != 0) _settled.Remove(item.Key);
+                        if (item.Socket != 0) { _settled.Remove(item.Key); _cargo.Remove(item.Key); }
                     }
                     _products[item.Key] = item;
                 }
@@ -158,6 +160,7 @@ namespace MscMp.Server
 
             _tcpThread = new Thread(AcceptLoop) { IsBackground = true, Name = "tcp-accept" };
             _udpThread = new Thread(UdpLoop) { IsBackground = true, Name = "udp-recv" };
+            _checkpointTimer = new Timer(_ => Checkpoint(false), null, 5000, 5000);
             _tcpThread.Start();
             _udpThread.Start();
 
@@ -169,6 +172,7 @@ namespace MscMp.Server
         public void Stop()
         {
             _running = false;
+            _checkpointTimer?.Dispose();
             try { _tcpListener.Stop(); } catch { }
             try { _udp.Close(); } catch { }
             // Let the reader finish OnPlayerDisconnected (including the profile
@@ -181,6 +185,8 @@ namespace MscMp.Server
             }
             foreach (var session in sessions) session.StopReading();
             foreach (var session in sessions) session.WaitForExit();
+            _udpThread?.Join(2000);
+            Checkpoint(true);
         }
 
         internal void ReaderExited(ClientSession session)
@@ -239,6 +245,16 @@ namespace MscMp.Server
                     case MsgType.SaveBegin: OnSaveBegin(session, r); break;
                     case MsgType.SaveChunk: OnSaveChunk(session, r); break;
                     case MsgType.SaveEnd: OnSaveEnd(session, r); break;
+                    case MsgType.Resume:
+                        var sender = PlayerOf(session);
+                        if (sender != null && (r.Remaining == 36 || r.Remaining == 41))
+                        {
+                            var sample = PlayerNetState.Deserialize(r);
+                            if (ValidSample(sample)) _world.RememberPosition(sender, sample);
+                        }
+                        break;
+                    case MsgType.Parking: lock (_itemGate) OnParking(session, r); break;
+                    case MsgType.Cargo: lock (_itemGate) OnCargo(session, r); break;
                     case MsgType.Chat: OnChat(session, r); break;
                     case MsgType.Vitals: OnVitals(session, r); break;
                     case MsgType.WalletDelta: OnWalletDelta(session, r); break;
@@ -294,6 +310,7 @@ namespace MscMp.Server
                 return;
             }
             session.AttachPlayer(player.Id);
+            _hasSession = true;
 
             // Welcome
             using (var w = new PacketWriter())
@@ -320,6 +337,8 @@ namespace MscMp.Server
                 }
             }
 
+            SendResume(session, player.Resume);
+
             // Существующим игрокам — о новичке
             Broadcast((byte)MsgType.PlayerJoined, PlayerJoinedPayload(player), player.Id);
             // Новичку — о существующих
@@ -344,6 +363,7 @@ namespace MscMp.Server
                     session.Send((byte)MsgType.VehicleOwnership, VehicleOwnerPayload(kv.Key, kv.Value));
                 foreach (var kv in _parked)
                 {
+                    if (_world.GetVehicleOwner(kv.Key) >= 0) continue;
                     using var parked = new PacketWriter();
                     parked.WriteInt32(kv.Key).WriteInt32(-1);
                     kv.Value.WriteTo(parked);
@@ -364,6 +384,8 @@ namespace MscMp.Server
                     }
                 foreach (var state in _settled.Values)
                     session.Send((byte)state.Type, state.Body);
+                foreach (var cargo in _cargo.Values)
+                    session.Send((byte)MsgType.Cargo, EncodeCargo(cargo));
                 foreach (var kv in _world.SnapshotItems())
                     session.Send((byte)MsgType.ItemHeld, ItemHeldPayload(kv.Key, kv.Value));
             }
@@ -529,7 +551,8 @@ namespace MscMp.Server
                     return false;
                 files.Add(new SaveManager.SaveFile { Name = file.Name, Data = data });
             }
-            if (!CanUploadWorld(player) || !_saves.StoreAll(files, CaptureNetwork())) return false;
+            lock (_checkpointGate)
+                if (!CanUploadWorld(player) || !_saves.StoreAll(files, CaptureNetwork())) return false;
             player.SaveUploaded = true;
             _saves.HostName = player.Name;
             return true;
@@ -561,6 +584,8 @@ namespace MscMp.Server
                         Save(MsgType.Product, w.ToRawArray());
                     }
                 foreach (var state in _settled.Values) Save(state.Type,state.Body);
+                foreach (var vehicle in _parked.Values) Save(MsgType.Parking, vehicle.SerializePayload());
+                foreach (var cargo in _cargo.Values) Save(MsgType.Cargo, EncodeCargo(cargo));
                 return stream.ToArray();
             }
         }
@@ -583,7 +608,20 @@ namespace MscMp.Server
                     if (size <= 0 || size > 4096 || size > stream.Length-stream.Position) throw new InvalidDataException();
                     var body = reader.ReadBytes(size);
                     using var r = new PacketReader(body,0,size);
-                    if (type == MsgType.Product)
+                    if (type == MsgType.Parking)
+                    {
+                        if (size != 60 && size != 69) throw new InvalidDataException();
+                        var state = VehicleNetState.Deserialize(r);
+                        if (state.Vehicle >= (byte)VehicleId.Count || !ValidVehicle(state)) throw new InvalidDataException();
+                        _parked[state.Vehicle] = AtRest(state);
+                    }
+                    else if (type == MsgType.Cargo)
+                    {
+                        var cargo = CargoState.Read(r);
+                        if (cargo == null || _cargo.Count >= MaxSettledItems) throw new InvalidDataException();
+                        _cargo[cargo.Key] = cargo;
+                    }
+                    else if (type == MsgType.Product)
                     {
                         var product=ProductState.Read(r);
                         if (product == null || product.Kind.Length == 0) throw new InvalidDataException();
@@ -613,7 +651,7 @@ namespace MscMp.Server
             }
             catch (Exception e)
             {
-                _doors.Clear(); _products.Clear(); _settled.Clear(); _stock.Clear(); _maintenance.Clear(); _body.Clear();
+                _cargo.Clear(); _parked.Clear(); _doors.Clear(); _products.Clear(); _settled.Clear(); _stock.Clear(); _maintenance.Clear(); _body.Clear();
                 Log.Warn("Не прочитан сетевой снимок: "+e.Message);
             }
         }
@@ -763,7 +801,11 @@ namespace MscMp.Server
 
             int owner = _world.GetVehicleOwner(vehicleId);
             bool ok = !player.Dead && _world.TrySetVehicleOwner(vehicleId, player.Id, seat, out owner);
-            if (ok && seat == SeatKind.Driver) _parked.Remove(vehicleId);
+            if (ok && seat == SeatKind.Driver)
+            {
+                _motion.Remove(vehicleId);
+                _lastShared.Remove(vehicleId);
+            }
             using (var w = new PacketWriter())
             {
                 w.WriteInt32(vehicleId);
@@ -789,11 +831,11 @@ namespace MscMp.Server
                 if (r.Remaining == 60 || r.Remaining == 69)
                 {
                     var state = VehicleNetState.Deserialize(r);
-                    if (state.Vehicle == vehicleId && ValidVehicle(state) &&
-                        NearlyStopped(state.Velocity) && NearlyStopped(state.AngularVelocity))
+                    if (state.Vehicle == vehicleId && ValidVehicle(state))
                     {
-                        _parked[vehicleId] = state;
-                        state.WriteTo(w);
+                        _parked[vehicleId] = AtRest(state);
+                        if (NearlyStopped(state.Velocity) && NearlyStopped(state.AngularVelocity))
+                            state.WriteTo(w);
                     }
                 }
                 Broadcast((byte)MsgType.ExitVehicle, w.ToRawArray(), -1);
@@ -809,6 +851,7 @@ namespace MscMp.Server
             using (var w = new PacketWriter())
             {
                 w.WriteString(key);
+                if (ok) { _cargo.Remove(key); _carrySequence.Remove(key); }
                 w.WriteBool(ok);
                 session.Send((byte)MsgType.ItemClaim, w.ToRawArray());
             }
@@ -852,24 +895,8 @@ namespace MscMp.Server
                     hasPose = true;
                 }
                 var body = w.ToRawArray();
-                // Keep the detach record together with the final drop pose.
-                // Otherwise a late join with the part still installed in its
-                // base save will ignore the position. Both records have the
-                // same key and pose prefix even across repeated pickups.
-                if (hasPose && _settled.TryGetValue(key, out var previous))
-                {
-                    int prefix = body.Length;
-                    byte[] data = previous.Body;
-                    if (data.Length >= prefix + 3 && data[prefix] == 1 && data[prefix + 1] == 0 &&
-                        data[prefix + 2] <= 64 && data.Length == prefix + 3 + data[prefix + 2])
-                    {
-                        Array.Resize(ref body, data.Length);
-                        Buffer.BlockCopy(data, prefix, body, prefix, data.Length - prefix);
-                    }
-                }
-                // An installed part releases ownership without sending a pose.
-                if (hasPose && (!key.StartsWith("mp/", StringComparison.Ordinal) || _products.ContainsKey(key)))
-                    RememberItem(key, MsgType.ItemRelease, body);
+                _carrySequence.Remove(key);
+                if (hasPose) body = RememberLoosePose(key, body);
                 Broadcast((byte)MsgType.ItemRelease, body, player.Id);
             }
         }
@@ -966,9 +993,11 @@ namespace MscMp.Server
                             using (var sr = new PacketReader(data, 5, data.Length - 5))
                             {
                                 var s = PlayerNetState.Deserialize(sr);
-                                if (ValidPosition(s.Position) && InteractionState.Valid(s.Rotation) &&
-                                    s.Speed >= 0 && float.IsFinite(s.Speed) && s.Seat <= (byte)VehicleId.Count)
+                                if (ValidSample(s))
+                                {
+                                    _world.RememberPosition(owner, s);
                                     RelayUdp(owner, type, data);
+                                }
                             }
                             break;
                         case MsgType.UdpTowed:
@@ -980,7 +1009,7 @@ namespace MscMp.Server
                             using (var vr = new PacketReader(data, 5, data.Length - 5))
                             {
                                 var s = VehicleNetState.Deserialize(vr);
-                                if (ValidVehicle(s) && (type != MsgType.UdpTowed || AcceptTowPose(owner.Id, s)))
+                                if (ValidVehicle(s) && RecordMotion(owner.Id, s, type == MsgType.UdpTowed))
                                     RelayUdp(owner,type,data);
                             }
                             break;
@@ -991,7 +1020,9 @@ namespace MscMp.Server
                                 if ((kr.Remaining != 28 && kr.Remaining != 30) || !_world.IsItemHolder(key, owner.Id)) break;
                                 var pos = new NetVector3(kr.ReadSingle(), kr.ReadSingle(), kr.ReadSingle());
                                 var rot = new NetQuaternion(kr.ReadSingle(), kr.ReadSingle(), kr.ReadSingle(), kr.ReadSingle());
-                                if (ValidPosition(pos) && InteractionState.Valid(rot)) RelayUdp(owner, type, data);
+                                if (!ValidPosition(pos) || !InteractionState.Valid(rot)) break;
+                                int seq = kr.Remaining == 2 ? kr.ReadUInt16() : -1;
+                                if (RecordCarry(owner.Id, key, seq, data)) RelayUdp(owner, type, data);
                             }
                             break;
                     }
@@ -1058,6 +1089,7 @@ namespace MscMp.Server
         public void OnPlayerDisconnected(int playerId)
         {
             var released = _world.RemovePlayer(playerId);
+            Checkpoint(true);
             lock (_itemGate)
                 if (_world.PlayerCount == 0) { _ignition.Clear(); _tow = TowLink.Empty; }
             lock (_uploadGate) _uploads.Remove(playerId);
@@ -1068,20 +1100,33 @@ namespace MscMp.Server
                 w.WriteInt32(_world.NpcAuthorityId);
                 Broadcast((byte)MsgType.PlayerLeft, w.ToRawArray(), -1);
             }
-            BroadcastReleased(released);
+            BroadcastReleased(released, playerId);
             TryMorning();
         }
 
-        private void BroadcastReleased(ReleasedObjects released)
+        private void BroadcastReleased(ReleasedObjects released, int playerId = -1)
         {
             lock (_itemGate)
             {
                 foreach (int vid in released.Vehicles)
                     if (_world.GetVehicleOwner(vid) < 0)
+                    {
+                        if (playerId >= 0 && _parked.TryGetValue(vid, out var state))
+                        {
+                            using var parked = new PacketWriter();
+                            parked.WriteInt32(vid).WriteInt32(playerId);
+                            state.WriteTo(parked);
+                            Broadcast((byte)MsgType.ExitVehicle, parked.ToRawArray(), -1);
+                            ShareCargo(vid, -1);
+                        }
                         Broadcast((byte)MsgType.VehicleOwnership, VehicleOwnerPayload(vid, -1), -1);
+                    }
                 foreach (string key in released.Items)
                     if (!_world.HasItemHolder(key))
+                    {
+                        _carrySequence.Remove(key);
                         Broadcast((byte)MsgType.ItemHeld, ItemHeldPayload(key, -1), -1);
+                    }
             }
         }
 

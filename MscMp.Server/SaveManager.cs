@@ -58,7 +58,8 @@ namespace MscMp.Server
         public bool HasSave()
         {
             lock (_gate)
-                return Directory.Exists(_dir) && Directory.GetFiles(_dir).Length > 0;
+                return Directory.Exists(_dir) && Array.Exists(Directory.GetFiles(_dir),
+                    path => WorldFiles.Names.Contains(Path.GetFileName(path)));
         }
 
         public List<SaveFile> LoadAll()
@@ -94,6 +95,25 @@ namespace MscMp.Server
                     return null;
                 }
                 return blob[32..];
+            }
+        }
+
+        // A network checkpoint must never replace the native files or
+        // discard the last complete snapshot if writing fails.
+        public void StoreNetwork(byte[] state)
+        {
+            if (state.Length > 8 * 1024 * 1024 - 32) throw new InvalidDataException("Снимок слишком большой");
+            lock (_gate)
+            {
+                string path = Path.Combine(_dir, "network.v1");
+                string temp = path + ".tmp";
+                using (var file = File.Create(temp))
+                {
+                    file.Write(SHA256.HashData(state));
+                    file.Write(state);
+                    file.Flush(true);
+                }
+                File.Move(temp, path, true);
             }
         }
 

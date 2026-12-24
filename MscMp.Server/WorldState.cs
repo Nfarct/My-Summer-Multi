@@ -17,6 +17,8 @@ namespace MscMp.Server
         public bool WalletKnown;            // кошелёк восстановлен из сохранённого профиля
         public VitalsState Vitals;          // раздельные виталсы (сервер — источник истины)
         public bool VitalsKnown;
+        public float[] Resume;
+        public int LastPositionSequence = -1;
         public bool Sleeping;
         public bool Dead;
         public bool SaveUploaded;           // залил актуальный сейв при выходе
@@ -54,6 +56,7 @@ namespace MscMp.Server
             // Legacy profiles have no marker. Preserve their balances, including a real zero.
             public bool WalletKnown { get; set; } = true;
             public float[] Vitals { get; set; }
+            public float[] Resume { get; set; }
             public int Slot { get; set; } = -1;
         }
 
@@ -166,6 +169,7 @@ namespace MscMp.Server
                     Id = _nextPlayerId++,
                     Name = name,
                     Slot = slot,
+                    Resume = known ? profile.Resume : null,
                     Wallet = known ? profile.Wallet : 0f,
                     WalletKnown = known && profile.WalletKnown,
                     VitalsKnown = v != null && v.Length == 6,
@@ -297,6 +301,28 @@ namespace MscMp.Server
             }
         }
 
+        internal void RememberPosition(ServerPlayer player, PlayerNetState state)
+        {
+            lock (_gate)
+            {
+                if (player.Dead || !_players.Contains(player) ||
+                    (state.Flags & PlayerFlags.Dead) != 0 ||
+                    (player.LastPositionSequence >= 0 && (short)(state.Sequence - player.LastPositionSequence) <= 0)) return;
+                player.LastPositionSequence = state.Sequence;
+                var p = state.Position;
+                var q = state.Rotation;
+                if (p.Y < -100 || p.Y > 1000 || (p.X == 0 && p.Y == 0 && p.Z == 0)) return;
+                player.Resume = new[] { p.X, p.Y, p.Z, q.X, q.Y, q.Z, q.W, (float)state.Seat };
+            }
+        }
+
+        internal void CheckpointProfiles()
+        {
+            lock (_gate)
+                foreach (var player in _players) RememberProfile(player);
+            SaveProfiles();
+        }
+
         public void SetSleeping(ServerPlayer p, bool sleeping) { lock (_gate) p.Sleeping = sleeping; }
         // The player keeps their session and profile when dying, but must
         // relinquish the same seats and objects as on disconnect.
@@ -323,6 +349,7 @@ namespace MscMp.Server
             {
                 if (player.Dead == dead || !_players.Contains(player)) return null;
                 player.Dead = dead;
+                if (dead) player.Resume = null;
                 player.Sleeping = false;
                 var released = new ReleasedObjects();
                 if (dead) ReleaseObjects(player.Id, released);
@@ -369,7 +396,7 @@ namespace MscMp.Server
             var v = p.Vitals;
             _profiles[p.Name] = new Profile
             {
-                Wallet = p.Wallet, WalletKnown = p.WalletKnown, Slot = p.Slot,
+                Resume = p.Resume, Wallet = p.Wallet, WalletKnown = p.WalletKnown, Slot = p.Slot,
                 Vitals = p.VitalsKnown ? new[] { v.Fatigue, v.Stress, v.Hunger, v.Thirst, v.Urine, v.Dirtiness } : null,
             };
         }

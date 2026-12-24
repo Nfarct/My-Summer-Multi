@@ -220,6 +220,14 @@ namespace MscMp.Client.Game
         internal void Apply(MscMp.Shared.WeatherState s) {}
     }
     internal static class ChatMovement { internal static void Set(bool typing) {} }
+    internal static class CheckpointScene
+    {
+        internal static void Menu() {}
+        internal static bool RestorePlayer(PlayerNetState state) => true;
+        internal static bool Place(CargoState state, Rigidbody body) => true;
+        internal static bool Unchanged(CargoState a, CargoState b) => false;
+        internal static CargoState Locate(string key, Rigidbody body) => new CargoState { Key=key, Vehicle=CargoState.World };
+    }
     internal static class VehiclePlacement
     {
         internal static void Move(Rigidbody body, Vector3 position, Quaternion rotation)
@@ -267,7 +275,7 @@ namespace MscMp.Client.Game
         internal ProductSync(MscMp.Client.Net.MpConnection net,ItemSync items) {}
         internal void Reset() {}
         internal void Scan() {}
-        internal void Update() {}
+        internal void Update(bool leaving = false) {}
         internal void Receive(MscMp.Shared.PacketReader r) { MscMp.Shared.ProductState.Read(r); }
     }
     public static class GameAccess

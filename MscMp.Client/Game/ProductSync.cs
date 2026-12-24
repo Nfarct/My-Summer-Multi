@@ -319,7 +319,7 @@ namespace MscMp.Client.Game
             return changed;
         }
 
-        internal void Update()
+        internal void Update(bool leaving = false)
         {
             Store.Update(_net);
             if (_pending.Count != 0)
@@ -339,7 +339,7 @@ namespace MscMp.Client.Game
                 _detached.Clear();
             }
             foreach (var src in _sources.Values) Observe(src);
-            if (Time.time < _next) return;
+            if (!leaving && Time.time < _next) return;
             _next = Time.time + .1f;
             _gone.Clear();
             foreach (var obj in _live.Values)
@@ -351,7 +351,7 @@ namespace MscMp.Client.Game
                     _gone.Add(msg.Key);
                     continue;
                 }
-                if (!obj.Object.activeInHierarchy || Time.time - obj.Start < .3f) continue;
+                if (!obj.Object.activeInHierarchy || (!leaving && Time.time - obj.Start < .3f)) continue;
                 bool fitted = obj.Installed != null && UpdateFit(obj);
                 if (obj.Applying) continue;
                 bool changed = fitted | Capture(obj.Items, ref msg.Items) | Capture(obj.Paint, ref msg.Paint);

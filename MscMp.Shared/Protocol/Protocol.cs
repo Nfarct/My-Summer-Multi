@@ -55,6 +55,9 @@ namespace MscMp.Shared
         Service = 55,       // maintenance values (vehicle, key, value)
         Tow = 56,           // one native rope: two hook IDs or 255 for detached
         BodyPatch = 57,     // bounded changes to a deformable mesh
+        Resume = 59,         // C->S last reliable player sample, S->C private spawn
+        Parking = 60,        // C->S unoccupied vehicles from the world authority
+        Cargo = 61,          // vehicle-local pose of a loose item
         Stock = 54,         // shop shelf key, previous and current Bought count
 
         // ---- UDP ----
