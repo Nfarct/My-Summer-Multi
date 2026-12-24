@@ -117,7 +117,7 @@ namespace MscMp.Client.Game
             _conn.SendTcp(MsgType.ExitVehicle, w =>
             {
                 w.WriteInt32(vehicleId);
-                if (body != null && body.velocity.magnitude < .5f && body.angularVelocity.magnitude < .5f)
+                if (body != null)
                     Capture(vehicleId, body).WriteTo(w);
             });
         }
@@ -128,7 +128,18 @@ namespace MscMp.Client.Game
                 _parking[state.Vehicle] = state;
         }
 
-        private void ApplyParking()
+        internal void SaveVehicles()
+        {
+            for (int id = 0; id < _parking.Length; ++id)
+            {
+                if (_parking[id].HasValue) continue;
+                if (!_owned.Contains(id) && (!_conn.IsClockAuthority || Driver(id) >= 0)) continue;
+                var body = VehicleRegistry.GetRigidbody(id);
+                if (body != null) _conn.SendTcp(MsgType.Parking, Capture(id, body).WriteTo);
+            }
+        }
+
+        internal void ApplyParking()
         {
             for (int id = 0; id < _parking.Length; ++id)
             {

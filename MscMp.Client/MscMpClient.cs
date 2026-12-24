@@ -18,7 +18,7 @@ namespace MscMp.Client
         public override string ID => "MscMpClient";
         public override string Name => "My Summer Multi";
         public override string Author => "MysumerMulti";
-        public override string Version => "0.4.5";
+        public override string Version => "0.4.6";
         public override string Description =>
             "Мультиплеер через выделенный сервер: 2 сатсумы, раздельные кошельки/виталсы, пассажирские места.";
 
@@ -77,7 +77,9 @@ namespace MscMp.Client
         private ushort _seq;
         private Vector3 _lastPos;
         private int _lastDrivenVehicle = -1;
-        private float _saveUploadTimer;
+        private float _snapshotTimer;
+        private PlayerNetState? _resume;
+        private bool _seedRequested;
 
         private static string _logPrefix = "[MscMp] ";
 
@@ -124,7 +126,7 @@ namespace MscMp.Client
         {
             _gameLoaded = true;
             _reloadForSave = false;
-            _saveUploadTimer = 120f;
+            _snapshotTimer = 1.5f;
             GameAccess.Probe();
             // The death controller is inactive during normal gameplay.
             var systems = GameObject.Find("/Systems");
@@ -257,6 +259,8 @@ namespace MscMp.Client
         private void ResetSession(string reason)
         {
             ResetStats();
+            _resume = null;
+            _seedRequested = false;
             _worldSetupDone = false;
             _passenger.Exit();
             _vehicles.Reset();
@@ -289,10 +293,29 @@ namespace MscMp.Client
             if (_menu.DisconnectOnNextFrame)
             {
                 _menu.DisconnectOnNextFrame = false;
-                if (_conn.IsConnected && _lastDrivenVehicle >= 0)
-                    _vehicles.NotifyExit(_lastDrivenVehicle);
+                bool inGame = _gameLoaded;
+                try
+                {
+                    if (_conn.IsConnected && inGame && !_dead && !_resume.HasValue &&
+                        !_pendingSaveRequest && !_reloadForSave && (_saveApplied || _emptyWorld))
+                    {
+                        _wallet.Update(1f);
+                        _vitals.Update(1f);
+                        _products.Update(true);
+                        SendSnapshot(true);
+                        if (_lastDrivenVehicle >= 0) _vehicles.NotifyExit(_lastDrivenVehicle);
+                    }
+                    _saveTransfer.FlushOnExit();
+                }
+                catch (Exception ex) { LogLine("Ошибка при выходе: " + ex.Message); }
                 _conn.Disconnect();
                 ResetSession("не подключено");
+                if (inGame)
+                {
+                    _menu.Visible = true;
+                    CheckpointScene.Menu();
+                }
+                return;
             }
             if (_menu.StopHost)
             {
@@ -353,6 +376,15 @@ namespace MscMp.Client
                 return;
             }
 
+            // Do not publish the vanilla home spawn over the server position.
+            if (_resume.HasValue)
+            {
+                _vehicles.ApplyParking();
+                if (!CheckpointScene.RestorePlayer(_resume.Value)) return;
+                _lastPos = GameAccess.Player.transform.position;
+                _resume = null;
+            }
+
             // Кто ведёт технику, в которой сидим мы
             UpdateDriverState();
 
@@ -395,12 +427,11 @@ namespace MscMp.Client
             _items.Update(dt);
             _npcs.Update(dt);
 
-            // Периодический аплоад сейва (подстраховка)
-            _saveUploadTimer -= dt;
-            if (_saveUploadTimer <= 0f)
+            _snapshotTimer -= dt;
+            if (_snapshotTimer <= 0f)
             {
-                _saveUploadTimer = 120f;
-                if (CanUploadSave) _saveTransfer.Upload(_conn);
+                _snapshotTimer = 1f;
+                SendSnapshot(false);
             }
 
             // Avoid formatting HUD strings every rendered frame.
@@ -488,7 +519,21 @@ namespace MscMp.Client
             }
         }
 
-        private void SendPlayerState()
+        private void SendSnapshot(bool leaving)
+        {
+            SendPlayerState(true);
+            _vehicles.SaveVehicles();
+            _items.SaveCargo(_vehicles, leaving);
+            // Seed an empty server once. Re-reading yesterday's native files
+            // periodically cannot capture changes made in the current scene.
+            if (_emptyWorld && CanUploadSave && !_seedRequested)
+            {
+                _seedRequested = true;
+                _saveTransfer.Upload(_conn);
+            }
+        }
+
+        private void SendPlayerState(bool reliable = false)
         {
             var player = GameAccess.Player;
             if (player == null) return;
@@ -517,7 +562,8 @@ namespace MscMp.Client
             AvatarPose.Read(ref st);
             st.Sequence = _seq++;
 
-            _conn.SendUdp(MsgType.UdpPlayerState, st.WriteTo);
+            if (reliable) _conn.SendTcp(MsgType.Resume, st.WriteTo);
+            else _conn.SendUdp(MsgType.UdpPlayerState, st.WriteTo);
         }
 
         // ---------- connect ----------
@@ -713,6 +759,17 @@ namespace MscMp.Client
                 case MsgType.BodyPatch:
                 case MsgType.Tow:
                 case MsgType.UdpTowed: _service.Receive(type, r); break;
+                case MsgType.Parking:
+                    if (r.Remaining == 60 || r.Remaining == 69)
+                        _vehicles.Park(VehicleNetState.Deserialize(r));
+                    break;
+                case MsgType.Resume:
+                    _resume = PlayerNetState.Deserialize(r);
+                    break;
+                case MsgType.Cargo:
+                    var cargo = CargoState.Read(r);
+                    if (cargo != null) _items.ReceiveCargo(cargo);
+                    break;
                 case MsgType.Stock: _products.Store.Receive(r); break;
                 case MsgType.Product: _products.Receive(r); break;
                 case MsgType.ItemClaim:
@@ -751,6 +808,7 @@ namespace MscMp.Client
 
                 case MsgType.SaveResult:
                     bool stored = r.ReadBool();
+                    if (stored && _emptyWorld) { _emptyWorld = false; _saveApplied = true; }
                     string result = r.ReadString();
                     LogLine(result);
                     if (!stored) _chat.AddMessage("*", result);

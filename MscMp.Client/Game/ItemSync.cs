@@ -15,6 +15,7 @@ namespace MscMp.Client.Game
             public int Holder = -1;
             public bool ClaimPending, Denied;
             public bool Fitted;
+            public CargoState LastCargo;
             public Rigidbody Frozen;
             public PartMount Mount;
             public float DropTime = -1f;
@@ -40,6 +41,7 @@ namespace MscMp.Client.Game
             ItemEntry e;
             if (!_items.TryGetValue(key, out e) || e.Fitted == fitted) return;
             e.Fitted = fitted;
+            if (fitted) ClearCargo(key);
             if (!fitted) return;
             _moving.Remove(e);
             Thaw(e);
@@ -47,6 +49,7 @@ namespace MscMp.Client.Game
 
         public void Forget(string key)
         {
+            ClearCargo(key);
             ItemEntry e;
             if (_items.TryGetValue(key, out e))
             {
@@ -84,6 +87,7 @@ namespace MscMp.Client.Game
 
         public void Reset()
         {
+            _pendingCargo.Clear();
             _moving.Clear();
             _holders.Clear();
             _deferred.Clear();
@@ -93,6 +97,7 @@ namespace MscMp.Client.Game
                 Thaw(e);
                 if (e.Mount != null) e.Mount.RestoreJoint();
                 e.Holder = -1;
+                e.LastCargo = null;
                 e.DropTime = -1f;
                 e.ClaimPending = e.Denied = false;
             }
@@ -241,6 +246,7 @@ namespace MscMp.Client.Game
             if (!ok) return;
             Thaw(e);
             _deferred.Remove(key);
+            ClearCargo(key);
             e.Holder = myPlayerId;
             e.DropTime = -1f;
             _sendTimer = 0;
@@ -248,6 +254,7 @@ namespace MscMp.Client.Game
 
         public void HandleRemoteClaim(string key, int remotePlayerId)
         {
+            ClearCargo(key);
             _holders[key] = remotePlayerId;
             _deferred.Remove(key);
             ItemEntry e;
@@ -270,6 +277,7 @@ namespace MscMp.Client.Game
 
         public void HandleReliable(string key, Vector3 pos, Quaternion rot, PacketReader reader, bool defer)
         {
+            ClearCargo(key);
             if (reader.Remaining > 67) return;
             if (defer)
             {
@@ -314,6 +322,74 @@ namespace MscMp.Client.Game
             if (e.Fitted || e.Mount != null && (e.Mount.Installed || e.Mount.Pending)) return;
             e.AwaitingDrop = 0;
             HandleRemoteTransform(e.Key, e.Target, e.EndRotation);
+        }
+
+        private readonly Dictionary<string, CargoState> _pendingCargo = new Dictionary<string, CargoState>();
+        private readonly List<string> _placed = new List<string>();
+
+        internal void ReceiveCargo(CargoState state)
+        {
+            _pendingCargo[state.Key] = state;
+        }
+
+        private void ClearCargo(string key)
+        {
+            _pendingCargo.Remove(key);
+            ItemEntry e;
+            if (_items.TryGetValue(key, out e)) e.LastCargo = null;
+        }
+
+        private static bool Loose(ItemEntry e)
+        {
+            return e.Object != null && e.Object.activeInHierarchy && e.Holder < 0 && !e.ClaimPending &&
+                !e.Fitted && (e.Mount == null || (!e.Mount.Installed && !e.Mount.Pending));
+        }
+
+        private void ReplayCargo()
+        {
+            if (_pendingCargo.Count == 0) return;
+            _placed.Clear();
+            foreach (var kv in _pendingCargo)
+            {
+                ItemEntry e;
+                if (!_items.TryGetValue(kv.Key, out e) || !Loose(e)) continue;
+                var body = e.Object.GetComponent<Rigidbody>();
+                if (body == null || !CheckpointScene.Place(kv.Value, body)) continue;
+                e.AwaitingDrop = 0;
+                e.LastCargo = kv.Value;
+                _placed.Add(kv.Key);
+            }
+            foreach (var key in _placed) _pendingCargo.Remove(key);
+        }
+
+        internal void SaveCargo(VehicleSync vehicles, bool leaving)
+        {
+            foreach (var e in _items.Values)
+            {
+                if (leaving && (e.Holder == _conn.PlayerId || e.ClaimPending))
+                {
+                    Release(e);
+                    continue;
+                }
+                if (_settleTime > 0 || !Loose(e) || _pendingCargo.ContainsKey(e.Key)) continue;
+                var body = e.Object.GetComponent<Rigidbody>();
+                if (body == null) continue;
+                var state = CheckpointScene.Locate(e.Key, body);
+                var prev = e.LastCargo;
+                bool world = state.Vehicle == CargoState.World;
+                // Existing parts have their own native mount state. Never override
+                // it with a loose pose unless the part actually travelled as cargo.
+                if (world && prev == null && !e.Key.StartsWith("mp/", System.StringComparison.Ordinal)) continue;
+                int driver = world ? -1 : vehicles.Driver(state.Vehicle);
+                if (world && prev != null && prev.Vehicle != CargoState.World)
+                    driver = vehicles.Driver(prev.Vehicle);
+                if (driver < 0 ? !_conn.IsClockAuthority : driver != _conn.PlayerId) continue;
+                // Even at a constant offset, loose cargo on a moving vehicle
+                // can drift away on the observing client's physics timeline.
+                if (!leaving && driver < 0 && prev != null && CheckpointScene.Unchanged(prev, state)) continue;
+                _conn.SendTcp(MsgType.Cargo, state.Write);
+                e.LastCargo = state;
+            }
         }
 
         private void ReplayDeferred()
@@ -413,7 +489,7 @@ namespace MscMp.Client.Game
                 if (t >= 1f) _moving.RemoveAt(i);
             }
             _settleTime -= dt;
-            if (_settleTime <= 0f) ReplayDeferred();
+            if (_settleTime <= 0f) { ReplayDeferred(); ReplayCargo(); }
             _sendTimer -= dt;
             if (_sendTimer > 0) return;
             _sendTimer = 1f / 15f;
